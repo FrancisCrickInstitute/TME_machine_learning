@@ -2,394 +2,554 @@
 # IMPORTS
 # ============================================================
 
+import os
+import itertools
 import numpy as np
 
 
 # ============================================================
-# PATHS AND SETTINGS
+# GENERATOR PATHS AND SETTINGS
 # ============================================================
 
-main_path = "/nemo/project/proj-sahai-tme-ml/working/codebase/local/module/prostate_recurrence/model_evaluation/recurrence_status_tile/rfe_runs/gleason_7_quad_1000_v8a_ambiguous_removed_bootstrap/"
+# Directory to which the generated run scripts and run key are written.
+# tile_model_fitting.py (CODE_PARENT_DIR) reads the run key from here.
+code_dir = (
+    "Y:/codebase/module/prostate_recurrence/model_evaluation/"
+    "tile_level/recur_vs_nonrecur_rf/"
+)
+
+os.makedirs(code_dir, exist_ok=True)
+
+# Directory containing this generator, tile_model_fitting.py and the
+# fold-assignment CSVs. Generated scripts add it to sys.path.
+module_dir = os.path.dirname(
+    os.path.abspath(__file__)
+).replace(os.sep, '/')
+
+
+
+
+# Number of outer cross-validation folds.
 n_outer_folds = 5
-n_bootstraps = 30
-file_input_name = "quad_1000_v8a_gleason_7_nested_5_folds_v8a_run_"
 
-keyfilename = main_path + "/" + file_input_name + "runkey.txt"
-counter = 0
+# Number of shuffle iterations.
+# The shuffle indices below run from 20 to 49 inclusive.
+n_shuffles = 30
+
+
+# The run key records the parameters used to generate each run script.
+# Each entry can subsequently be used to identify the model configuration.
+run_key_path = os.path.join(
+    code_dir,
+    "recur_vs_nonrecur_rf.txt"
+)
+
+# Start a fresh run key every time the generator runs. Appending to an
+# existing key would leave stale rows from earlier grids, which
+# tile_model_fitting.load_run_key() would then reject as duplicates.
+open(run_key_path, "w").close()
 
 
 # ============================================================
-# OUTER FOLDS AND BOOTSTRAPS
+# OUTER FOLDS AND shuffleS
 # ============================================================
 
-outer_folds = np.arange(n_outer_folds)
-bootstraps = np.arange(20, 20 + n_bootstraps)
+# Generate the outer-fold and shuffle indices.
+outer_fold_indices = np.arange(n_outer_folds)
+shuffle_indices = np.arange(20, 20 + n_shuffles)
 
 
 # ============================================================
 # RANDOM FOREST PARAMETER GRID
 # ============================================================
 
-n_estimators = [100, 200]
-max_depths = [5, 20, 50]
-min_samples_splits = [50, 100, 200]
-min_samples_leafs = [10, 20, 50]
-max_features = [0.1, "sqrt", "log2"]
+# Define the Random Forest hyperparameter values to evaluate.
+# Every possible combination is generated for each shuffle
+# and outer-fold combination.
+n_estimators_grid = [100, 200]
+max_depth_grid = [5, 20, 50]
+min_samples_split_grid = [50, 100, 200]
+min_samples_leaf_grid = [10, 20, 50]
+max_features_grid = [0.1, "sqrt", "log2"]
 
 
 # ============================================================
 # GENERATE RUN FILES
 # ============================================================
 
-for bootstrap in bootstraps:
+# Generate a separate set of model runs for each shuffle
+# and outer-fold combination.
+for shuffle in shuffle_indices:
 
-    col_name = f"folds_random_{str(bootstrap).zfill(3)}"
+    # Name of the predefined outer-fold assignment file
+    # associated with this shuffle.
+    shuffle_fold_filename = (
+        f"folds_random_{str(shuffle).zfill(3)}"
+    )
 
-    for outer_fold in outer_folds:
+    for outer_fold in outer_fold_indices:
 
-        counter = 0
+        # Reset the run index for each shuffle/outer-fold pair.
+        run_index = 0
 
-        file_input_name = (
-            "nested_cv_gleason_7_quad_1000_v8a_ambiguous_removed_"
-            "forest_outer_bootstrap_"
-            + str(bootstrap).zfill(3)
+        # Construct the prefix for the generated Python scripts.
+        # Both the shuffle and outer fold are included in the name.
+        run_file_prefix = (
+            "recur_vs_nonrecur_rf_shuffle_"
+            + str(shuffle).zfill(3)
             + "_fold_"
             + str(outer_fold).zfill(5)
-            + "_v1_run_"
+            + "_run_"
         )
 
-        for n_estimator in n_estimators:
-            for max_depth in max_depths:
-                for min_samples_split in min_samples_splits:
-                    for min_samples_leaf in min_samples_leafs:
-                        for max_feature in max_features:
+        # Generate every combination of Random Forest parameters.
+        # The ordering matches the original nested loops:
+        # n_estimators, max_depth, min_samples_split,
+        # min_samples_leaf, then max_features.
+        rf_parameter_grid = itertools.product(
+            n_estimators_grid,
+            max_depth_grid,
+            min_samples_split_grid,
+            min_samples_leaf_grid,
+            max_features_grid
+        )
 
-                            # ============================================================
-                            # RUN KEY
-                            # ============================================================
+        for (
+            n_estimators,
+            max_depth,
+            min_samples_split,
+            min_samples_leaf,
+            max_features
+        ) in rf_parameter_grid:
 
-                            with open(keyfilename, "a") as f:
-                                f.write(
-                                    "Fold_"
-                                    + str(outer_fold).zfill(5)
-                                    + "_Run_"
-                                    + str(counter).zfill(5)
-                                )
-                                f.write(
-                                    " %d %d %s %d %d %s \n"
-                                    % (
-                                        outer_fold,
-                                        n_estimator,
-                                        max_depth,
-                                        min_samples_split,
-                                        min_samples_leaf,
-                                        max_feature,
-                                    )
-                                )
 
-                            filename = (
-                                main_path
-                                + file_input_name
-                                + str(counter).zfill(5)
-                                + ".py"
-                            )
+            # ------------------------------------------------
+            # WRITE RUN INFORMATION TO KEY FILE
+            # ------------------------------------------------
 
-                            # ============================================================
-                            # GENERATE RUN FILE
-                            # ============================================================
+            # Identify the current shuffle/outer-fold/run combination.
+            # Including the shuffle ensures that run IDs are unique
+            # across all shuffle iterations.
+            run_id = (
+                f"Shuffle_{shuffle:03d}_"
+                f"Fold_{outer_fold:05d}_"
+                f"Run_{run_index:05d}"
+            )
 
-                            with open(filename, "w") as f:
+            # Record the shuffle, outer fold and Random Forest
+            # hyperparameters used for this run.
+            run_parameter_string = (
+                f"{shuffle} "
+                f"{outer_fold} "
+                f"{n_estimators} "
+                f"{max_depth} "
+                f"{min_samples_split} "
+                f"{min_samples_leaf} "
+                f"{max_features} "
+                "\n"
+            )
 
-                                # ============================================================
-                                # IMPORTS
-                                # ============================================================
+            with open(run_key_path, "a") as f:
+                f.write(f"{run_id} {run_parameter_string}")
 
-                                f.write("import pandas as pd\n")
-                                f.write("import numpy as np\n")
-                                f.write("\n")
-                                f.write("from sklearn.ensemble import RandomForestClassifier\n")
-                                f.write("from sklearn.metrics import make_scorer, roc_auc_score\n")
-                                f.write("\n")
-                                f.write("import tile_model_fitting as tmf\n")
-                                f.write("\n")
 
-                                # ============================================================
-                                # PATHS
-                                # ============================================================
+            # ------------------------------------------------
+            # CREATE PYTHON RUN FILE
+            # ------------------------------------------------
 
-                                f.write(
-                                    "main_path = '/nemo/project/proj-sahai-tme-ml/working/codebase/local/module/prostate_recurrence/model_evaluation/recurrence_status_tile/rfe_runs/gleason_7_quad_1000_v8a_ambiguous_removed_bootstrap/'\n"
-                                )
-                                f.write(
-                                    "output_dir = '/nemo/project/proj-sahai-tme-ml/working/processed_data/feature_engineering/clinical/prostate/chiip_cohort/slide_20X/feature_analysis_v3/rfe_runs/gleason_7_quad_1000_v8a_ambiguous_removed_bootstrap/'\n"
-                                )
-                                f.write(
-                                    "input_dir = '/nemo/project/proj-sahai-tme-ml/working/processed_data/feature_engineering/clinical/prostate/chiip_cohort/slide_20X/feature_analysis_v3/'\n"
-                                )
-                                f.write("\n")
+            # Construct the full path for this generated run script.
+            run_script_path = os.path.join(
+                code_dir,
+                f'shuffle_{shuffle:03d}',
+                run_file_prefix + f"{run_index:05d}.py"
+            )
 
-                                # ============================================================
-                                # PARAMETERS
-                                # ============================================================
+            # Generate the complete Python script for this
+            # shuffle, outer fold and parameter combination.
+            #
+            # Generator-level values such as shuffle, outer_fold
+            # and the model hyperparameters are inserted here.
+            run_script = f'''# ============================================================
+# IMPORTS
+# ============================================================
 
-                                f.write("steps = 10\n")
-                                f.write("no_inner_folds = 5\n")
-                                f.write("model_random_seed = 31\n")
-                                f.write("tumour_proportion = 0.7\n")
-                                f.write("tissue_proportion = 0.7\n")
-                                f.write("\n")
+import os
+import sys
+import pandas as pd
+import numpy as np
 
-                                # ============================================================
-                                # LOAD AND FILTER DATA
-                                # ============================================================
+from sklearn.ensemble import RandomForestClassifier
 
-                                f.write(
-                                    "data_dir = input_dir + 'updated_tumour_boundary_quadrants_double_are_removed_df.csv'\n"
-                                )
-                                f.write(
-                                    "df = pd.read_csv(data_dir, low_memory=False)\n"
-                                )
-                                f.write(
-                                    "df = df[df['tissue_proportion'] >= tissue_proportion]\n"
-                                )
-                                f.write(
-                                    "df = df[df['tumour_proportion'] >= tumour_proportion]\n"
-                                )
-                                f.write(
-                                    "df = df[(df['gleason'] == 1) | (df['gleason'] == 2)]\n"
-                                )
-                                f.write("df = df.reset_index(drop=True)\n")
-                                f.write("print(df.head())\n")
-                                f.write("\n")
+# Make tile_model_fitting importable from wherever this script runs.
+sys.path.insert(0, {module_dir!r})
 
-                                # ============================================================
-                                # CREATE CLINICAL SCORE
-                                # ============================================================
+import tile_model_fitting as tmf
 
-                                f.write(
-                                    "conditions = [\n"
-                                )
-                                f.write(
-                                    "    (df['gleason'] == 1) & (df['case'] == 1.0),\n"
-                                )
-                                f.write(
-                                    "    (df['gleason'] == 2) & (df['case'] == 1.0),\n"
-                                )
-                                f.write(
-                                    "    (df['gleason'] == 1) & (df['case'] == 0.0),\n"
-                                )
-                                f.write(
-                                    "    (df['gleason'] == 2) & (df['case'] == 0.0)\n"
-                                )
-                                f.write("]\n")
-                                f.write("values = range(0, 4)\n")
-                                f.write(
-                                    "df['clinical_score'] = np.select(conditions, values)\n"
-                                )
-                                f.write("\n")
 
-                                # ============================================================
-                                # CREATE PATIENT-LEVEL STRATIFICATION DATA
-                                # ============================================================
+# ============================================================
+# PATHS
+# ============================================================
 
-                                f.write(
-                                    "patient_ids = list(df.patient_id.unique())\n"
-                                )
-                                f.write("gleasons = []\n")
-                                f.write("cases = []\n")
-                                f.write("total_tiles = []\n")
-                                f.write("clinical_scores = []\n")
-                                f.write("\n")
 
-                                f.write("for patient_id in patient_ids:\n")
-                                f.write(
-                                    "    gleasons.append(df[df.patient_id == patient_id].gleason.unique()[0])\n"
-                                )
-                                f.write(
-                                    "    cases.append(df[df.patient_id == patient_id].case.unique()[0])\n"
-                                )
-                                f.write(
-                                    "    clinical_scores.append(df[df.patient_id == patient_id].clinical_score.unique()[0])\n"
-                                )
-                                f.write(
-                                    "    total_tiles.append(len(df[df.patient_id == patient_id].case))\n"
-                                )
-                                f.write("\n")
+# Directory in which RFECV results and associated outputs are saved.
+model_output_dir = (
+    'Y:/processed_data/feature_engineering/clinical/prostate/'
+    'chiip_cohort/slide_20X/feature_analysis/tile_level/'
+    'recur_vs_nonrecur_rf/'
+    'shuffle_{shuffle:03d}/'
+)
 
-                                f.write(
-                                    "df_patient = pd.DataFrame({'patient_id': patient_ids, 'gleason': gleasons, 'case': cases, 'clinical_score': clinical_scores, 'total_tiles': total_tiles})\n"
-                                )
-                                f.write(
-                                    "df_strat = df_patient.sort_values(by=['clinical_score', 'total_tiles'], ascending=[True, False]).copy().reset_index()\n"
-                                )
-                                f.write(
-                                    f"folds_csv_file = main_path + '{col_name}.csv'\n"
-                                )
-                                f.write(
-                                    "df_strat, predefined_splits, predefined_splits_array = tmf.patient_tile_stratifier(df_strat, df,"
-                                )
-                                f.write("%d" % n_outer_folds)
-                                f.write(", folds_csv_file)\n")
-                                f.write("\n")
+os.makedirs(
+    model_output_dir,
+    exist_ok=True
+)
 
-                                # ============================================================
-                                # OUTER FOLD
-                                # ============================================================
+# Directory containing the tile-level feature data.
+feature_data_dir = (
+    "Y:/processed_data/feature_engineering/clinical/prostate/"
+    "chiip_cohort/slide_20X/feature_analysis/"
+)
 
-                                f.write(
-                                    "df_train = df[predefined_splits_array != "
-                                )
-                                f.write("%d" % outer_fold)
-                                f.write("]\n")
-                                f.write(
-                                    "df_train = df_train.reset_index(drop=True)\n"
-                                )
-                                f.write("\n")
 
-                                # ============================================================
-                                # CREATE INNER-FOLD PATIENT STRATIFICATION DATA
-                                # ============================================================
 
-                                f.write(
-                                    "patient_ids = list(df_train.patient_id.unique())\n"
-                                )
-                                f.write("gleasons = []\n")
-                                f.write("cases = []\n")
-                                f.write("clinical_scores = []\n")
-                                f.write("total_tiles = []\n")
-                                f.write("\n")
+# ============================================================
+# PARAMETERS
+# ============================================================
 
-                                f.write("for patient_id in patient_ids:\n")
-                                f.write(
-                                    "    gleasons.append(df_train[df_train.patient_id == patient_id].gleason.unique()[0])\n"
-                                )
-                                f.write(
-                                    "    cases.append(df_train[df_train.patient_id == patient_id].case.unique()[0])\n"
-                                )
-                                f.write(
-                                    "    clinical_scores.append(df_train[df_train.patient_id == patient_id].clinical_score.unique()[0])\n"
-                                )
-                                f.write(
-                                    "    total_tiles.append(len(df_train[df_train.patient_id == patient_id].case))\n"
-                                )
-                                f.write("\n")
+# RFECV feature-selection settings.
+rfecv_steps = 10
 
-                                f.write(
-                                    "df_patient = pd.DataFrame({'patient_id': patient_ids, 'gleason': gleasons, 'case': cases, 'clinical_score': clinical_scores, 'total_tiles': total_tiles})\n"
-                                )
-                                f.write(
-                                    "df_strat = df_patient.sort_values(by=['clinical_score', 'total_tiles'], ascending=[True, False]).copy().reset_index()\n"
-                                )
-                                f.write(
-                                    "folds_csv_file = main_path + 'inner_folds_"
-                                )
-                                f.write("%d" % outer_fold)
-                                f.write("_data.csv'\n")
-                                f.write("\n")
+# Minimum tissue and tumour proportions required for tile selection.
+min_tumour_proportion = 0.7
+min_tissue_proportion = 0.7
 
-                                # ============================================================
-                                # PREPARE TRAINING DATA
-                                # ============================================================
 
-                                f.write(
-                                    "X_train = df_train.drop(['patient_id', 'slide_id', 'area', 'decision', 'case', 'scene', 'tile', 'quadrant', 'clinical_score', 'tissue_proportion', 'tumour_proportion'], axis=1).copy()\n"
-                                )
-                                f.write(
-                                    "y_train = df_train['case']\n"
-                                )
-                                f.write("\n")
+# ============================================================
+# LOAD AND FILTER FEATURE DATA
+# ============================================================
 
-                                # ============================================================
-                                # RANDOM FOREST MODEL
-                                # ============================================================
+# Load the feature dataset containing the Gleason 7 tiles.
+feature_data_path = (
+    feature_data_dir
+    + 'normalised_recur_feature_df.csv'
+)
 
-                                f.write("rf_classifier = RandomForestClassifier(\n")
-                                f.write("    n_estimators = ")
-                                f.write("%d" % n_estimator)
-                                f.write(",\n")
-                                f.write("    max_depth = ")
-                                if max_depth is not None:
-                                    f.write("%d" % max_depth)
-                                else:
-                                    f.write("None")
-                                f.write(",\n")
-                                f.write("    min_samples_split = ")
-                                f.write("%d" % min_samples_split)
-                                f.write(",\n")
-                                f.write("    min_samples_leaf = ")
-                                f.write("%d" % min_samples_leaf)
-                                f.write(",\n")
-                                f.write("    max_features = ")
-                                if isinstance(max_feature, str):
-                                    f.write("'")
-                                    f.write("%s" % max_feature)
-                                    f.write("'")
-                                else:
-                                    f.write("%f" % max_feature)
-                                f.write(",\n")
-                                f.write("    random_state = 8\n")
-                                f.write(")\n")
-                                f.write("\n")
+feature_df = pd.read_csv(
+    feature_data_path,
+    low_memory=False
+)
 
-                                # ============================================================
-                                # SCORING
-                                # ============================================================
+# Retain tiles meeting the minimum tissue and tumour thresholds.
+feature_df = feature_df[
+    feature_df['tissue_proportion'] >= min_tissue_proportion
+]
 
-                                f.write(
-                                    "rocauc = make_scorer(roc_auc_score, needs_threshold=True)\n"
-                                )
-                                f.write("\n")
+feature_df = feature_df[
+    feature_df['tumour_proportion'] >= min_tumour_proportion
+]
 
-                                # ============================================================
-                                # OUTPUT FILE NAME
-                                # ============================================================
+# Restrict the analysis to the two original Gleason 7 categories.
+feature_df = feature_df[
+    (feature_df['gleason'] == 1)
+    | (feature_df['gleason'] == 2)
+]
 
-                                f.write(
-                                    "save_name = 'forest_recurrence_quadrant_1000_total_outer_folds_' + str("
-                                )
-                                f.write("%d" % n_outer_folds)
-                                f.write(
-                                    ") + '_bootstrap_' + str("
-                                )
-                                f.write("%d" % bootstrap)
-                                f.write(
-                                    ") + '_outer_fold_test_' + str("
-                                )
-                                f.write("%d" % outer_fold)
-                                f.write(
-                                    ").zfill(5) + '_run_' + str("
-                                )
-                                f.write("%d" % counter)
-                                f.write(
-                                    ").zfill(5) + '_roc_auc_seed_' + str(model_random_seed) + '_'\n"
-                                )
-                                f.write("\n")
+feature_df = feature_df.reset_index(drop=True)
 
-                                f.write("print(X_train)\n")
-                                f.write("\n")
+print(feature_df.head())
 
-                                # ============================================================
-                                # RFECV
-                                # ============================================================
 
-                                f.write("# ============================================================\n")
-                                f.write("# RFECV\n")
-                                f.write("# ============================================================\n")
-                                f.write("\n")
+# ============================================================
+# CREATE CLINICAL SCORE
+# ============================================================
 
-                                f.write("tmf.rfecv(\n")
-                                f.write("    output_dir=output_dir,\n")
-                                f.write("    df_train=df_train,\n")
-                                f.write("    df_strat=df_strat,\n")
-                                f.write("    folds_csv_file=folds_csv_file,\n")
-                                f.write("    X_train=X_train,\n")
-                                f.write("    y_train=y_train,\n")
-                                f.write("    model=rf_classifier,\n")
-                                f.write("    model_label='forest',\n")
-                                f.write("    save_prefix=save_name,\n")
-                                f.write("    steps=steps,\n")
-                                f.write("    scorer=rocauc,\n")
-                                f.write("    no_folds=no_inner_folds\n")
-                                f.write(")\n")
+# Assign a score to each combination of original Gleason category
+# and recurrence status.
+#
+# The ordering of the conditions determines the score:
+#   0: Gleason 1, recurrence case
+#   1: Gleason 2, recurrence case
+#   2: Gleason 1, control
+#   3: Gleason 2, control
+#
+# This score is used to order patients when constructing
+# the patient-level stratification data.
+clinical_score_conditions = [
+    (feature_df['gleason'] == 1) & (feature_df['case'] == 1.0),
+    (feature_df['gleason'] == 2) & (feature_df['case'] == 1.0),
+    (feature_df['gleason'] == 1) & (feature_df['case'] == 0.0),
+    (feature_df['gleason'] == 2) & (feature_df['case'] == 0.0)
+]
 
-                            counter += 1
+clinical_score_values = range(0, 4)
+
+feature_df['clinical_score'] = np.select(
+    clinical_score_conditions,
+    clinical_score_values
+)
+
+
+# ============================================================
+# CREATE PATIENT-LEVEL STRATIFICATION DATA
+# ============================================================
+
+# Identify the patients represented in the filtered feature data.
+patient_ids = feature_df['patient_id'].unique()
+
+patient_stratification_records = []
+
+# Create one record per patient, containing their Gleason category,
+# recurrence status, clinical score and total number of tiles.
+# These records are used to construct the outer cross-validation folds.
+for patient_id in patient_ids:
+
+    patient_tiles_df = feature_df[
+        feature_df['patient_id'] == patient_id
+    ]
+
+    gleason = patient_tiles_df['gleason'].unique()[0]
+    case = patient_tiles_df['case'].unique()[0]
+    clinical_score = patient_tiles_df['clinical_score'].unique()[0]
+    n_tiles = len(patient_tiles_df)
+
+    patient_stratification_records.append({{
+        'patient_id': patient_id,
+        'gleason': gleason,
+        'case': case,
+        'clinical_score': clinical_score,
+        'total_tiles': n_tiles
+    }})
+
+patient_stratification_df = pd.DataFrame(
+    patient_stratification_records
+)
+
+# Order patients by clinical score and then by descending
+# tile count. Retain the original reset_index() behaviour.
+patient_stratification_df = (
+    patient_stratification_df
+    .sort_values(
+        by=['clinical_score', 'total_tiles'],
+        ascending=[True, False]
+    )
+    .copy()
+    .reset_index()
+)
+
+
+# ============================================================
+# OUTER FOLD
+# ============================================================
+
+# Identify the predefined outer-fold assignment file for this
+# shuffle iteration.
+folds_csv_path = os.path.join(
+    tmf.FOLDS_DIR,
+    '{shuffle_fold_filename}.csv'
+)
+
+# Assign patients and their associated tiles to the predefined
+# outer cross-validation folds.
+# Only the array assigning each tile to an outer fold is needed.
+_, _, outer_fold_assignments = tmf.patient_tile_stratifier(
+    patient_stratification_df,
+    feature_df,
+    folds_csv_path
+)
+
+
+# ============================================================
+# CREATE OUTER-FOLD TRAINING DATA
+# ============================================================
+
+# Select the training data for the current outer fold.
+# All tiles assigned to the current outer fold are excluded,
+# leaving that fold available for outer-fold testing.
+training_tiles_df = feature_df[
+    outer_fold_assignments != {outer_fold}
+]
+
+training_tiles_df = training_tiles_df.reset_index(drop=True)
+
+
+# ============================================================
+# CREATE INNER-FOLD PATIENT STRATIFICATION DATA
+# ============================================================
+
+# Recalculate the patient-level summaries using only the
+# current outer-fold training data.
+#
+# This ensures that the inner-fold stratification data do not
+# include patients belonging to the outer-fold test set.
+training_patient_ids = training_tiles_df['patient_id'].unique()
+
+training_patient_stratification_records = []
+
+for patient_id in training_patient_ids:
+
+    patient_tiles_df = training_tiles_df[
+        training_tiles_df['patient_id'] == patient_id
+    ]
+
+    gleason = patient_tiles_df['gleason'].unique()[0]
+    case = patient_tiles_df['case'].unique()[0]
+    clinical_score = patient_tiles_df['clinical_score'].unique()[0]
+    n_tiles = len(patient_tiles_df)
+
+    training_patient_stratification_records.append({{
+        'patient_id': patient_id,
+        'gleason': gleason,
+        'case': case,
+        'clinical_score': clinical_score,
+        'total_tiles': n_tiles
+    }})
+
+training_patient_stratification_df = pd.DataFrame(
+    training_patient_stratification_records
+)
+
+# Apply the same ordering used for the outer-fold
+# patient stratification data.
+training_patient_stratification_df = (
+    training_patient_stratification_df
+    .sort_values(
+        by=['clinical_score', 'total_tiles'],
+        ascending=[True, False]
+    )
+    .copy()
+    .reset_index()
+)
+
+
+# ============================================================
+# INNER FOLD
+# ============================================================
+
+# Specify the inner-fold definition file associated with this
+# outer fold. RFECV uses this file for feature selection within
+# the outer-fold training data.
+folds_csv_path = os.path.join(
+    tmf.FOLDS_DIR,
+    'inner_folds_{outer_fold}_data.csv'
+)
+
+
+# ============================================================
+# PREPARE TRAINING DATA
+# ============================================================
+
+# Separate the model features (X_train) from the target variable
+# (y_train).
+#
+# Remove identifiers, spatial information and other variables
+# that should not be used as model predictors.
+X_train = training_tiles_df.drop(
+    [
+        'patient_id',
+        'slide_id',
+        'area',
+        'decision',
+        'case',
+        'scene',
+        'tile',
+        'quadrant',
+        'clinical_score',
+        'tissue_proportion',
+        'tumour_proportion'
+    ],
+    axis=1
+).copy()
+
+# Binary target:
+#   1 = recurrence case
+#   0 = control
+y_train = training_tiles_df['case']
+
+
+# ============================================================
+# RANDOM FOREST MODEL
+# ============================================================
+
+# Configure the Random Forest using the parameter combination
+# selected by the generator for this run.
+rf_model = RandomForestClassifier(
+    n_estimators={n_estimators},
+    max_depth={max_depth},
+    min_samples_split={min_samples_split},
+    min_samples_leaf={min_samples_leaf},
+    max_features={repr(max_features)},
+    random_state=8
+)
+
+
+# ============================================================
+# SCORING
+# ============================================================
+
+# Use ROC AUC as the scoring metric for RFECV.
+# The built-in 'roc_auc' scorer uses the model's continuous
+# prediction scores rather than class predictions.
+roc_auc_scorer = 'roc_auc'
+
+
+# ============================================================
+# OUTPUT FILE NAME
+# ============================================================
+
+# Include the shuffle index, outer fold,
+# and run index in the output prefix.
+#
+# This makes the results identifiable by the specific
+# shuffle/fold/parameter combination.
+output_prefix = (
+    'recur_vs_nonrecur_rf_'
+    + 'shuffle_'
+    + str({shuffle})
+    + '_outer_fold_test_'
+    + str({outer_fold}).zfill(5)
+    + '_run_'
+    + str({run_index}).zfill(5)
+    + '_'
+)
+
+print(X_train)
+
+
+# ============================================================
+# RFECV
+# ============================================================
+
+# Run recursive feature elimination with cross-validation.
+#
+# RFECV receives:
+#   - the outer-fold training tiles;
+#   - the corresponding patient-level stratification dataframe;
+#   - the inner-fold definition file;
+#   - the training features and recurrence target;
+#   - the configured Random Forest model;
+#   - the ROC AUC scoring function.
+#
+# Results are saved using the output directory and prefix above.
+tmf.rfecv(
+    output_dir=model_output_dir,
+    df_train=training_tiles_df,
+    df_strat=training_patient_stratification_df,
+    folds_csv_file=folds_csv_path,
+    X_train=X_train,
+    y_train=y_train,
+    model=rf_model,
+    save_prefix=output_prefix,
+    steps=rfecv_steps,
+    scorer=roc_auc_scorer
+)
+'''
+
+            # Create the directory for this shuffle's generated run scripts.
+            os.makedirs(os.path.dirname(run_script_path), exist_ok=True)
+
+            # Write the generated Python script to disk.
+            with open(run_script_path, "w") as f:
+                f.write(run_script)
+
+            # Move to the next parameter combination.
+            run_index += 1

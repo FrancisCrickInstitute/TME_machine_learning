@@ -1,8 +1,7 @@
 import os
-import sys
 import re
-import glob
 import pickle
+from glob import glob
 
 import numpy as np
 import pandas as pd
@@ -10,124 +9,524 @@ import shap
 
 from xgboost import XGBClassifier
 
+from sklearn.ensemble import RandomForestClassifier
 from sklearn.feature_selection import RFECV
 from sklearn.model_selection import PredefinedSplit
 from sklearn.metrics import roc_auc_score
 
 
-def rfecv(output_dir,df_train,df_strat,folds_csv_file,X_train,y_train,model,model_label,tumour_proportion=0,save_prefix='',steps=50,random_state=0,scorer='accuracy',no_folds = 5,n_splits=5):
+# ================================================================
+# SHARED PATHS
+# ================================================================
 
-    subfile_name = save_prefix + 'tile_'+ model_label
-    df_strat, predefined_splits,predefined_splits_array = patient_tile_stratifier(df_strat,df_train,no_folds,folds_csv_file)
-    subfile_name = subfile_name + '_rfe'
-  
-    search = RFECV(estimator=model, step=steps, cv=predefined_splits, scoring=scorer,min_features_to_select=10)
-    
+# Directory containing this module. The predefined fold-assignment
+# CSVs (outer_folds_data.csv, inner_folds_<n>_data.csv and
+# folds_random_<nnn>.csv) live alongside it, and the generated
+# RFECV scripts add it to sys.path to import this module.
+FOLDS_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# Tile-level feature data; per-task RFECV results are written to
+# FEATURE_DIR + 'tile_level/<task>/'.
+FEATURE_DIR = (
+    'Y:/processed_data/feature_engineering/clinical/prostate/'
+    'chiip_cohort/slide_20X/feature_analysis/'
+)
+
+# Parent of the per-task directories holding the generated RFECV
+# scripts and their run keys (see the *_grid_script_generator.py
+# files, which must use the same directories).
+CODE_PARENT_DIR = (
+    'Y:/codebase/module/prostate_recurrence/model_evaluation/'
+    'tile_level/'
+)
+
+#remove model_label,tumour_proportion
+
+def rfecv(
+    output_dir,
+    df_train,
+    df_strat,
+    folds_csv_file,
+    X_train,
+    y_train,
+    model,
+    save_prefix='',
+    steps=50,
+    scorer='accuracy'
+):
+    """
+    Perform recursive feature elimination with cross-validation (RFECV)
+    using predefined patient-level cross-validation splits.
+
+    Saves the fitted RFECV model and the mean and standard deviation
+    of the cross-validation scores.
+
+    Parameters:
+        output_dir: Directory in which to save the output files.
+        df_train: Training DataFrame containing the patient/tile information.
+        df_strat: DataFrame used to generate stratified patient-level folds.
+        folds_csv_file: CSV file containing the predefined fold assignments.
+        X_train: Training feature matrix.
+        y_train: Training target labels.
+        model: Estimator used for recursive feature elimination.
+        save_prefix: Prefix added to the output filenames.
+        steps: Number of features removed at each RFE iteration.
+        scorer: Scoring metric used to evaluate model performance.
+
+    Returns:
+        None.
+    """
+
+    # ============================================================
+    # GENERATE PREDEFINED CROSS-VALIDATION SPLITS
+    # ============================================================
+
+    # Generate patient-level stratified cross-validation splits using
+    # the predefined fold assignments from the supplied CSV file.
+
+    _, predefined_splits, _ = patient_tile_stratifier(
+        df_strat,
+        df_train,
+        folds_csv_file
+    )
+
+    # ============================================================
+    # RUN RFECV
+    # ============================================================
+
+    # Initialise RFECV using the specified estimator, feature removal
+    # step size, predefined cross-validation splits and scoring metric.
+    # Retain a minimum of 10 features.
+
+    search = RFECV(
+        estimator=model,
+        step=steps,
+        cv=predefined_splits,
+        scoring=scorer,
+        min_features_to_select=10
+    )
+
+    # Fit RFECV on the training data to identify the optimal number
+    # of features based on cross-validation performance.
+
     search.fit(X_train, y_train)
-    filename = output_dir + subfile_name +'.sav'
+
+    # ============================================================
+    # SAVE RFECV MODEL
+    # ============================================================
+
+    # Construct the output filename and save the fitted RFECV object,
+    # including the selected features and cross-validation results.
+
+    os.makedirs(output_dir, exist_ok=True)
+
+    subfile_name = save_prefix + 'tile'
+
+    filename = os.path.join(output_dir, subfile_name + '.sav')
+
     with open(filename, 'wb') as handle:
         pickle.dump(search, handle)
- 
-    # Get mean cross-validation scores
-    mean_test_scores = search.cv_results_['mean_test_score']
-    std_test_scores = search.cv_results_['std_test_score']
 
-    # Create a DataFrame with the information
-    data = {'Mean_Test_Scores': mean_test_scores,'Std_Test_Scores': std_test_scores}
-    df_rfecv_info = pd.DataFrame(data)
+    # ============================================================
+    # SAVE CROSS-VALIDATION SCORES
+    # ============================================================
 
-    # Save the DataFrame to a CSV file
-    filename = output_dir + subfile_name +'_mean_test_scores.csv'
-    df_rfecv_info.to_csv(filename, index=False)    
+    # Extract the mean and standard deviation of the test scores
+    # across the predefined cross-validation folds for each
+    # number of features evaluated during RFECV.
+
+    df_rfecv_info = pd.DataFrame({
+        'Mean_Test_Scores': search.cv_results_['mean_test_score'],
+        'Std_Test_Scores': search.cv_results_['std_test_score']
+    })
+
+    # Save the cross-validation scores to a CSV file.
+
+    filename = os.path.join(
+        output_dir,
+        subfile_name + '_mean_test_scores.csv'
+    )
+
+    df_rfecv_info.to_csv(filename, index=False)
+
+    # ============================================================
+    # PRINT CROSS-VALIDATION FOLD INDICES
+    # ============================================================
+
+    # Print the training and test indices for each predefined fold
+    # to allow inspection of the cross-validation assignments.
 
     for i, (train_index, test_index) in enumerate(predefined_splits.split()):
         print(f"Fold {i}:")
         print(f"  Train: index={train_index}")
         print(f"  Test:  index={test_index}")
 
-def patient_tile_stratifier(df_strat,df,n_splits,folds_csv_file):
-    folds_df = pd.read_csv(folds_csv_file,low_memory=False)
-    folds = list(folds_df.folds)[:len(df_strat)]
-  
-    # Assign the array to a new column in the DataFrame
-    df_strat['fold'] = folds
-    df_strat = df_strat.sort_values(by='index')
-    df_strat.reset_index(inplace=True,drop=True)
-    df_strat=df_strat.drop('index',axis=1)
-    df_tile_strat = df.copy()
-    patient_ids=df.patient_id.unique()
-    predefined_splits_array = np.zeros(len(df_tile_strat))
-    for patient_id in patient_ids:
-        predefined_splits_array[list(df_tile_strat[df_tile_strat.patient_id==patient_id].index)] = df_strat[df_strat.patient_id==patient_id].fold
-
-    predefined_splits = PredefinedSplit(predefined_splits_array)
-    return df_strat, predefined_splits,predefined_splits_array
 
 
 
 
 
-def select_best_xgboost_model(csv_paths, valid_runs=None):
-    test_score = []
-    candidate_csv_paths = []
+def patient_tile_stratifier(
+    df_strat,
+    df,
+    folds_csv_file
+):
+    """
+    Generate predefined patient-level cross-validation splits for tile-level data.
 
-    for csv_path in csv_paths:
+    Assigns each tile to the fold allocated to its corresponding patient,
+    ensuring that tiles from the same patient remain in the same fold.
 
-        if valid_runs is not None:
-            match = re.search(r'_run_(\d+)_', csv_path)
+    Parameters:
+        df_strat: Patient-level DataFrame containing patient IDs.
+        df: Tile-level DataFrame containing patient IDs for each tile.
+        folds_csv_file: CSV file containing the predefined fold assignments.
 
-            if not match:
-                continue
+    Returns:
+        df_strat: Patient-level DataFrame with an assigned fold column.
+        predefined_splits: Scikit-learn PredefinedSplit object.
+        predefined_splits_array: Array containing the fold assignment
+            for each tile.
+    """
 
-            run = int(match.group())
+    # ============================================================
+    # LOAD PREDEFINED PATIENT-LEVEL FOLD ASSIGNMENTS
+    # ============================================================
 
-            if run not in valid_runs:
-                continue
+    # Load the predefined fold assignments from the CSV file.
+    # Match the number of assignments to the number of patients
+    # in the stratification DataFrame.
 
-        df_score = pd.read_csv(csv_path)
-
-        score = df_score['Mean_Test_Scores'].max()
-
-        if not test_score or score >= np.max(test_score):
-            test_score.append(score)
-            candidate_csv_paths.append(csv_path)
-
-    sav_file = candidate_csv_paths[-1].replace(
-        'mean_test_scores.csv',
-        'mean_test_scores.sav'
+    folds_df = pd.read_csv(
+        folds_csv_file,
+        low_memory=False
     )
 
-    match = re.search(r'_run_(\d+)_', sav_file)
-    run = int(match.group())
+    folds = list(folds_df.folds)[:len(df_strat)]
+
+    # ============================================================
+    # ASSIGN FOLDS TO PATIENTS
+    # ============================================================
+
+    # Assign each patient to its predefined cross-validation fold.
+
+    df_strat['fold'] = folds
+
+    # Sort patients by their original index to maintain consistent
+    # ordering with the patient-level fold assignments.
+
+    df_strat = df_strat.sort_values(by='index')
+
+    df_strat.reset_index(
+        inplace=True,
+        drop=True
+    )
+
+    df_strat = df_strat.drop(
+        'index',
+        axis=1
+    )
+
+    # ============================================================
+    # GENERATE TILE-LEVEL FOLD ASSIGNMENTS
+    # ============================================================
+
+    # Create a copy of the tile-level DataFrame and retrieve
+    # the unique patient IDs.
+
+    df_tile_strat = df.copy()
+
+    patient_ids = df.patient_id.unique()
+
+    # Initialise an array to store the fold assignment for each tile.
+    # Each tile will inherit the fold assigned to its corresponding patient.
+
+    predefined_splits_array = np.zeros(len(df_tile_strat))
+
+    # Iterate through patients and assign their predefined fold
+    # to all corresponding tiles in the tile-level DataFrame.
+
+    for patient_id in patient_ids:
+
+        tile_indices = list(
+            df_tile_strat[
+                df_tile_strat.patient_id == patient_id
+            ].index
+        )
+
+        patient_fold = df_strat[
+            df_strat.patient_id == patient_id
+        ].fold
+
+        predefined_splits_array[tile_indices] = patient_fold
+
+    # ============================================================
+    # GENERATE PREDEFINED CROSS-VALIDATION SPLITS
+    # ============================================================
+
+    # Create a PredefinedSplit object using the tile-level fold
+    # assignments. Each fold is used once as the validation set,
+    # with all remaining folds used for training.
+
+    predefined_splits = PredefinedSplit(
+        predefined_splits_array
+    )
+
+    return (
+        df_strat,
+        predefined_splits,
+        predefined_splits_array
+    )
+
+
+
+def select_best_rfecv_model(
+    score_csv_paths,
+    valid_runs
+):
+    """
+    Select the RFECV run with the highest maximum mean test score.
+
+    Only runs with corresponding entries in the hyperparameter
+    run-key DataFrame are considered valid.
+
+    Parameters:
+        score_csv_paths: List of RFECV mean test score CSV paths.
+        valid_runs: Set of valid run IDs from the hyperparameter
+                    run-key DataFrame.
+
+    Returns:
+        run_id: Run ID of the selected RFECV model.
+        rfe_model: Loaded RFECV model corresponding to that run.
+    """
+
+    # ============================================================
+    # INITIALISE BEST-RUN SELECTION
+    # ============================================================
+
+    best_score = -np.inf
+    best_csv_path = None
+    best_run_id = None
+
+    # ============================================================
+    # EVALUATE CANDIDATE RUNS
+    # ============================================================
+
+    for csv_path in sorted(score_csv_paths):
+
+        # Extract run ID from the filename.
+        match = re.search(
+            r'_run_(\d+)_tile_mean_test_scores\.csv$',
+            csv_path
+        )
+
+        if match is None:
+            continue
+
+        run_id = int(match.group(1))
+
+        # Skip runs without a corresponding hyperparameter entry.
+        if run_id not in valid_runs:
+            continue
+
+        # Identify the corresponding saved RFECV model.
+        sav_file = csv_path.replace(
+            '_mean_test_scores.csv',
+            '.sav'
+        )
+
+        if not os.path.isfile(sav_file):
+            continue
+
+        # Load mean test scores.
+        df_score = pd.read_csv(
+            csv_path,
+            low_memory=False
+        )
+
+        scores = pd.to_numeric(
+            df_score['Mean_Test_Scores'],
+            errors='coerce'
+        ).dropna()
+
+        if scores.empty:
+            continue
+
+        score = scores.max()
+
+        # Retain the highest-scoring candidate.
+        # Using >= means ties favour the last candidate.
+        if score >= best_score:
+
+            best_score = score
+            best_csv_path = csv_path
+            best_run_id = run_id
+
+    # ============================================================
+    # VALIDATE BEST-RUN SELECTION
+    # ============================================================
+
+    if best_csv_path is None:
+
+        raise ValueError(
+            "No valid RFECV runs were found. Check the score "
+            "CSV files, run-key indices and saved RFECV models."
+        )
+
+    # ============================================================
+    # LOAD BEST RFECV MODEL
+    # ============================================================
+
+    sav_file = best_csv_path.replace(
+        '_mean_test_scores.csv',
+        '.sav'
+    )
 
     with open(sav_file, 'rb') as f:
-        fold_model = pickle.load(f)
+        rfe_model = pickle.load(f)
 
-    return run, fold_model
+    return best_run_id, rfe_model
 
 
-def select_rfe_features(X_train, X_test, fold_model, max_rank):
+
+
+
+def select_rfe_features(
+    X_train,
+    X_test,
+    fold_model,
+    max_rank
+):
+    """
+    Select training and test features based on their RFE ranking.
+
+    Retains features with an RFE ranking less than or equal to
+    max_rank, using the rankings from the fitted RFECV model.
+
+    Parameters:
+        X_train: Training feature DataFrame.
+        X_test: Test feature DataFrame.
+        fold_model: Fitted RFECV model containing feature rankings.
+        max_rank: Maximum RFE ranking to retain.
+
+    Returns:
+        X_train_subset_df: Training DataFrame containing selected features.
+        X_test_subset_df: Test DataFrame containing selected features.
+    """
+
+    # ============================================================
+    # SELECT FEATURES BASED ON RFE RANKING
+    # ============================================================
+
+    # Identify features with an RFE ranking less than or equal
+    # to the specified maximum ranking.
+
     include_columns = X_train.columns[
         fold_model.ranking_ <= max_rank
     ]
 
+    # ============================================================
+    # GENERATE REDUCED TRAINING AND TEST DATASETS
+    # ============================================================
+
+    # Retain the selected features in both training and test datasets,
+    # ensuring that both contain the same feature columns.
+
     X_train_subset_df = X_train[include_columns]
+
     X_test_subset_df = X_test[include_columns]
 
     return X_train_subset_df, X_test_subset_df
 
 
-def fit_and_predict(model, X_train, y_train, X_test):
+
+
+
+def fit_and_predict(
+    model,
+    X_train,
+    y_train,
+    X_test
+):
+    """
+    Fit a classification model on the training data and generate
+    positive-class prediction probabilities for the test data.
+
+    Parameters:
+        model: Classification estimator supporting predict_proba().
+        X_train: Training feature matrix.
+        y_train: Training target labels.
+        X_test: Test feature matrix.
+
+    Returns:
+        test_pred_proba: Predicted probabilities for the positive class.
+    """
+
+    # ============================================================
+    # FIT MODEL
+    # ============================================================
+
+    # Fit the supplied model using the training features and labels.
+
     model.fit(X_train, y_train)
+
+    # ============================================================
+    # GENERATE TEST PREDICTIONS
+    # ============================================================
+
+    # Generate class probabilities for the test data.
+    # Extract the probabilities corresponding to the positive class
+    # (class 1).
 
     test_pred_proba = model.predict_proba(X_test)[:, 1]
 
     return test_pred_proba
 
 
-def calculate_and_save_shap(model, X_test, shap_save_path):
+
+
+def calculate_and_save_shap(
+    model,
+    X_test,
+    shap_save_path
+):
+    """
+    Calculate SHAP values for the test dataset and save the resulting
+    SHAP Explanation object as a pickle file.
+
+    Parameters:
+        model: Fitted tree-based model to explain.
+        X_test: Test feature DataFrame used to calculate SHAP values.
+        shap_save_path: Output path for the saved SHAP Explanation object.
+
+    Returns:
+        None.
+    """
+
+    # ============================================================
+    # INITIALISE SHAP EXPLAINER
+    # ============================================================
+
+    # Initialise a TreeExplainer using the fitted model to calculate
+    # SHAP values for the supplied test dataset.
+
     explainer = shap.TreeExplainer(model)
+
+    # ============================================================
+    # CALCULATE SHAP VALUES
+    # ============================================================
+
+    # Calculate the contribution of each feature to the model
+    # predictions for each sample in the test dataset.
+
     shap_values = explainer.shap_values(X_test)
+
+    # ============================================================
+    # CREATE SHAP EXPLANATION OBJECT
+    # ============================================================
+
+    # Combine the SHAP values, expected model output, original feature
+    # values and feature names into a SHAP Explanation object.
 
     shap_explanation = shap.Explanation(
         values=shap_values,
@@ -136,9 +535,193 @@ def calculate_and_save_shap(model, X_test, shap_save_path):
         feature_names=X_test.columns.tolist()
     )
 
+    # ============================================================
+    # SAVE SHAP EXPLANATION
+    # ============================================================
+
+    # Save the SHAP Explanation object as a pickle file for subsequent
+    # analysis and visualisation.
+
     with open(shap_save_path, 'wb') as f:
         pickle.dump(shap_explanation, f)
 
+
+
+
+# ================================================================
+# Run-key loading and model construction
+# ================================================================
+
+# Hyperparameter columns written to the run keys by the grid-script
+# generators, in the order they appear after the identifier columns.
+
+RF_PARAM_COLUMNS = [
+    'n_estimators',
+    'max_depth',
+    'min_samples_split',
+    'min_samples_leaf',
+    'max_features'
+]
+
+XGB_PARAM_COLUMNS = [
+    'n_estimators',
+    'max_depth',
+    'learning_rate',
+    'subsample',
+    'colsample_bytree',
+    'gamma',
+    'scale_pos_weight',
+    'min_child_weight'
+]
+
+
+def load_run_key(
+    run_key_path,
+    model_type,
+    fold_n,
+    shuffle=None
+):
+    """
+    Load the hyperparameters written by a grid-script generator
+    for one outer fold (and, for recurrence models, one shuffle).
+
+    The returned DataFrame is indexed by the run index parsed from
+    each run's name (e.g. 'Fold_00000_Run_00012' -> 12), so it
+    matches the run index in the RFECV output filenames regardless
+    of the row order in the file.
+
+    Parameters:
+        run_key_path: Path to the run-key text file.
+        model_type: 'rf' or 'xgboost'.
+        fold_n: Outer fold whose runs are required.
+        shuffle: Shuffle index for recurrence run keys, which have
+                 an extra shuffle column; None otherwise.
+
+    Returns:
+        hyperparameters_df: One row of hyperparameter values (as
+            written, i.e. strings) per run, indexed by run index.
+    """
+
+    # ============================================================
+    # READ RUN KEY
+    # ============================================================
+
+    param_columns = (
+        RF_PARAM_COLUMNS if model_type == 'rf'
+        else XGB_PARAM_COLUMNS
+    )
+
+    id_columns = (
+        ['name', 'fold'] if shuffle is None
+        else ['name', 'shuffle', 'fold']
+    )
+
+    # Read every value as a string so that entries such as 'None'
+    # and 'sqrt' are kept exactly as written; build_model() converts
+    # each one to the type the estimator expects.
+
+    hyperparameters_df = pd.read_csv(
+        run_key_path,
+        sep=r'\s+',
+        header=None,
+        names=id_columns + param_columns,
+        dtype=str,
+        keep_default_na=False
+    )
+
+    # ============================================================
+    # SELECT THIS FOLD (AND SHUFFLE)
+    # ============================================================
+
+    keep = hyperparameters_df['fold'].astype(int) == fold_n
+
+    if shuffle is not None:
+        keep &= hyperparameters_df['shuffle'].astype(int) == shuffle
+
+    hyperparameters_df = hyperparameters_df[keep]
+
+    # ============================================================
+    # INDEX BY RUN INDEX
+    # ============================================================
+
+    hyperparameters_df.index = (
+        hyperparameters_df['name']
+        .str.extract(r'Run_(\d+)$', expand=False)
+        .astype(int)
+    )
+
+    if hyperparameters_df.index.has_duplicates:
+        raise ValueError(
+            f"Duplicate run indices in {run_key_path}. Re-run the "
+            "generator, which rewrites the run key from scratch."
+        )
+
+    return hyperparameters_df
+
+
+def _int_or_none(value):
+    """Convert a run-key entry to an int, or None if written as 'None'."""
+
+    return None if value == 'None' else int(float(value))
+
+
+def _float_or_str(value):
+    """Convert a run-key entry to a float, leaving e.g. 'sqrt' as a string."""
+
+    try:
+        return float(value)
+
+    except ValueError:
+        return value
+
+
+def build_model(
+    model_type,
+    run_params,
+    **extra_params
+):
+    """
+    Build an unfitted classifier from one row of a run key, using
+    the same fixed settings as the generated RFECV scripts.
+
+    Parameters:
+        model_type: 'rf' or 'xgboost'.
+        run_params: One row of the DataFrame from load_run_key().
+        extra_params: Additional estimator arguments, e.g.
+                      class_weight='balanced'.
+
+    Returns:
+        model: Unfitted RandomForestClassifier or XGBClassifier.
+    """
+
+    if model_type == 'rf':
+
+        return RandomForestClassifier(
+            n_estimators=int(run_params['n_estimators']),
+            max_depth=_int_or_none(run_params['max_depth']),
+            min_samples_split=int(run_params['min_samples_split']),
+            min_samples_leaf=int(run_params['min_samples_leaf']),
+            max_features=_float_or_str(run_params['max_features']),
+            random_state=8,
+            **extra_params
+        )
+
+    return XGBClassifier(
+        objective='binary:logistic',
+        eval_metric='logloss',
+        use_label_encoder=False,
+        n_jobs=-1,
+        random_state=8,
+        n_estimators=int(run_params['n_estimators']),
+        max_depth=int(run_params['max_depth']),
+        learning_rate=float(run_params['learning_rate']),
+        subsample=float(run_params['subsample']),
+        colsample_bytree=float(run_params['colsample_bytree']),
+        gamma=float(run_params['gamma']),
+        scale_pos_weight=float(run_params['scale_pos_weight']),
+        min_child_weight=float(run_params['min_child_weight']),
+        **extra_params
+    )
 
 
 # ================================================================
@@ -151,15 +734,14 @@ def generate_tumour_tile_probabilities(fold_n, model_type):
     # PATHS AND SETTINGS
     # ============================================================
 
-    feature_dir = (
-        '/nemo/project/proj-sahai-tme-ml/working/processed_data/'
-        'feature_engineering/clinical/prostate/chiip_cohort/slide_20X/'
-        'feature_analysis_v3/'
-    )
+    if model_type not in ('rf', 'xgboost'):
+        raise ValueError(
+            "model_type must be either 'rf' or 'xgboost'"
+        )
 
     data_path = (
-        feature_dir
-        + 'updated_tumour_boundary_quadrants_double_are_recurrent_df.csv'
+        FEATURE_DIR
+        + 'normalised_gleason_tumour_feature_df.csv'
     )
 
     tissue_proportion = 0.7
@@ -167,236 +749,39 @@ def generate_tumour_tile_probabilities(fold_n, model_type):
     upper_tumour_proportion = 0.9
     max_rank = 1
 
+    task_name = 'gleason_7_10_vs_90_tumour_' + model_type
+
+    output_dir = FEATURE_DIR + 'tile_level/' + task_name + '/'
+
+    code_dir = CODE_PARENT_DIR + task_name + '/'
+
 
     # ============================================================
-    # MODEL-SPECIFIC PATHS AND MODEL SELECTION
+    # SELECT BEST RFECV RUN AND BUILD MODEL
     # ============================================================
 
-    if model_type == 'forest':
+    hyperparameters_df = load_run_key(
+        os.path.join(code_dir, task_name + '_runkey.txt'),
+        model_type,
+        fold_n
+    )
 
-        output_dir = (
-            feature_dir
-            + 'tumour_proportion_2026/forest_v2/'
-        )
+    csv_pattern = os.path.join(
+        output_dir,
+        'normal_vs_tumour_' + model_type + '_outer_fold_test_'
+        + str(fold_n).zfill(5)
+        + '_run_*_tile_mean_test_scores.csv'
+    )
 
-        code_dir = (
-            '/nemo/project/proj-sahai-tme-ml/working/codebase/local/module/'
-            'prostate_recurrence/model_evaluation/'
-            'tumour_proportion_2026/forest_v2/'
-        )
+    run_id, rfe_model = select_best_rfecv_model(
+        glob(csv_pattern),
+        set(hyperparameters_df.index)
+    )
 
-        hyperparameters_df = pd.read_csv(
-            os.path.join(
-                code_dir,
-                'quad_1000_normal_vs_tumour_nested_5_folds_v2_runkey.txt'
-            ),
-            sep=' ',
-            header=None
-        )
-
-        hyperparameters_df.drop(
-            columns=[7],
-            inplace=True
-        )
-
-        hyperparameters_df = hyperparameters_df.rename(
-            columns={
-                0: 'name',
-                1: 'fold',
-                2: 'n_estimator',
-                3: 'max_depth',
-                4: 'min_samples_split',
-                5: 'min_samples_leaf',
-                6: 'max_feature'
-            }
-        )
-
-        hyperparameters_df = hyperparameters_df[
-            hyperparameters_df.fold == 0
-        ]
-
-        hyperparameters_df = hyperparameters_df.loc[0:162]
-
-        csv_pattern = os.path.join(
-            output_dir,
-            'rf_normal_vs_tumour_quadrant_1000_total_outer_folds_5_'
-            'outer_fold_test_'
-            + str(fold_n).zfill(5)
-            + '_run_*_roc_auc_seed_31_tile_foresttumour_gr_0_'
-            'rfe_mean_test_scores.csv'
-        )
-
-        score_csv_paths = sorted(
-            glob(csv_pattern)
-        )
-
-        test_score = []
-        candidate_csv_paths = []
-
-        for csv_path in score_csv_paths:
-
-            df_score = pd.read_csv(
-                csv_path,
-                low_memory=False
-            )
-
-            score = np.max(
-                df_score.Mean_Test_Scores
-            )
-
-            if not test_score or score >= np.max(test_score):
-                test_score.append(score)
-                candidate_csv_paths.append(csv_path)
-
-        sav_file = candidate_csv_paths[-1].replace(
-            '_mean_test_scores.csv',
-            '.sav'
-        )
-
-        match = re.search(
-            r"(?<=run_)\d+(?=_roc)",
-            candidate_csv_paths[-1]
-        )
-
-        run_id = int(match.group())
-
-        with open(sav_file, 'rb') as f:
-            rfe_model = pickle.load(f)
-
-        model_params = {
-            'n_estimators': hyperparameters_df.loc[run_id].n_estimator,
-            'max_depth': hyperparameters_df.loc[run_id].max_depth,
-            'min_samples_split': hyperparameters_df.loc[run_id].min_samples_split,
-            'min_samples_leaf': hyperparameters_df.loc[run_id].min_samples_leaf,
-            'max_features': hyperparameters_df.loc[run_id].max_feature,
-            'random_state': 8,
-            'class_weight': 'balanced'
-        }
-
-        for param, value in model_params.items():
-
-            if isinstance(value, str):
-
-                try:
-                    model_params[param] = float(value)
-
-                except ValueError:
-                    pass
-
-        model = RandomForestClassifier(
-            **model_params
-        )
-
-
-    elif model_type == 'xgboost':
-
-        output_dir = (
-            feature_dir
-            + 'tumour_proportion_2026/xgboost_v2/'
-        )
-
-        code_dir = (
-            '/nemo/project/proj-sahai-tme-ml/working/codebase/local/module/'
-            'prostate_recurrence/model_evaluation/'
-            'tumour_proportion_2026/xgboost_v2/'
-        )
-
-        hyperparameters_df = pd.read_csv(
-            os.path.join(
-                code_dir,
-                'xg_quad_1000_normal_vs_tumour_nested_5_folds_v2_runkey.txt'
-            ),
-            sep=' ',
-            header=None
-        )
-
-        hyperparameters_df.drop(
-            columns=[10],
-            inplace=True
-        )
-
-        hyperparameters_df = hyperparameters_df.rename(
-            columns={
-                0: 'name',
-                1: 'fold',
-                2: 'n_estimator',
-                3: 'max_depth',
-                4: 'learning_rate',
-                5: 'subsample',
-                6: 'colsample_bytree',
-                7: 'gamma',
-                8: 'scale_pos_weight',
-                9: 'min_child_weight'
-            }
-        )
-
-        hyperparameters_df = hyperparameters_df[
-            hyperparameters_df.fold == 0
-        ]
-
-        hyperparameters_df = hyperparameters_df.loc[0:3888]
-
-        valid_runs = set(
-            hyperparameters_df.index
-        )
-
-        csv_pattern = os.path.join(
-            output_dir,
-            'xgboost_normal_vs_tumour_quadrant_1000_total_outer_folds_5_'
-            'outer_fold_test_'
-            + str(fold_n).zfill(5)
-            + '_run_*_roc_auc_tile_xgboosttumour_gr_0_'
-            'rfe_mean_test_scores.csv'
-        )
-
-        score_csv_paths = sorted(
-            glob(csv_pattern)
-        )
-
-        run_id, rfe_model = select_best_xgboost_model(
-            score_csv_paths,
-            valid_runs
-        )
-
-        model_params = {
-            'objective': 'binary:logistic',
-            'eval_metric': 'logloss',
-            'use_label_encoder': False,
-            'n_jobs': -1,
-            'random_state': 8,
-            'n_estimators': hyperparameters_df.loc[run_id].n_estimator,
-            'max_depth': hyperparameters_df.loc[run_id].max_depth,
-            'learning_rate': hyperparameters_df.loc[run_id].learning_rate,
-            'subsample': hyperparameters_df.loc[run_id].subsample,
-            'colsample_bytree': hyperparameters_df.loc[run_id].colsample_bytree,
-            'gamma': hyperparameters_df.loc[run_id].gamma,
-            'scale_pos_weight': hyperparameters_df.loc[run_id].scale_pos_weight,
-            'min_child_weight': hyperparameters_df.loc[run_id].min_child_weight
-        }
-
-        for param, value in model_params.items():
-
-            print(param)
-            print(value)
-
-            if isinstance(value, str):
-
-                try:
-                    model_params[param] = float(value)
-
-                except ValueError:
-                    pass
-
-        model = XGBClassifier(
-            **model_params
-        )
-
-
-    else:
-
-        raise ValueError(
-            "model_type must be either 'forest' or 'xgboost'"
-        )
+    model = build_model(
+        model_type,
+        hyperparameters_df.loc[run_id]
+    )
 
 
     # ============================================================
@@ -531,19 +916,14 @@ def generate_tumour_tile_probabilities(fold_n, model_type):
     # PATIENT-LEVEL STRATIFICATION
     # ============================================================
 
-    folds_csv_file = (
-        code_dir
-        + 'outer_folds_data.csv'
+    folds_csv_file = os.path.join(
+        FOLDS_DIR,
+        'outer_folds_data.csv'
     )
 
-    (
-        stratification_df,
-        _,
-        fold_assignments
-    ) = patient_tile_stratifier(
+    _, _, fold_assignments = patient_tile_stratifier(
         stratification_df,
         df,
-        5,
         folds_csv_file
     )
 
@@ -658,9 +1038,9 @@ def generate_tumour_tile_probabilities(fold_n, model_type):
     ] = test_probabilities
 
     output_filename = (
-        '/outer_fold_'
+        'outer_fold_'
         + str(fold_n).zfill(5)
-        + 'tile_level_tumour_probabilities.csv'
+        + '_tile_level_tumour_probabilities.csv'
     )
 
     print(
@@ -717,258 +1097,65 @@ def generate_gleason_tile_probabilities(fold_n, model_type):
     # PATHS AND SETTINGS
     # ============================================================
 
-    feature_dir = (
-        '/nemo/project/proj-sahai-tme-ml/working/processed_data/'
-        'feature_engineering/clinical/prostate/chiip_cohort/slide_20X/'
-        'feature_analysis_v3/'
-    )
+    if model_type not in ('rf', 'xgboost'):
+        raise ValueError(
+            "model_type must be either 'rf' or 'xgboost'"
+        )
 
     data_path = (
-        feature_dir
-        + 'updated_tumour_boundary_quadrants_double_are_recurrent_df.csv'
+        FEATURE_DIR
+        + 'normalised_gleason_tumour_feature_df.csv'
     )
 
     gleason_annotation_parent_dir = (
-        '/nemo/project/proj-sahai-tme-ml/working/processed_data/'
-        'pre_processed_data/clinical/prostate/chiip_cohort/'
-        'overlay_tissue_tumour_gleason_annotations/'
+        'Y:/processed_data/pre_processed_data/clinical/prostate/'
+        'chiip_cohort/overlay_tissue_tumour_gleason_annotations/'
     )
 
     tumour_proportion = 0.7
     tissue_proportion = 0.7
     max_rank = 1
 
+    task_name = 'gleason_3_vs_4_' + model_type
+
+    output_dir = FEATURE_DIR + 'tile_level/' + task_name + '/'
+
+    code_dir = CODE_PARENT_DIR + task_name + '/'
+
 
     # ============================================================
-    # MODEL-SPECIFIC PATHS AND MODEL SELECTION
+    # SELECT BEST RFECV RUN AND BUILD MODEL
     # ============================================================
 
-    if model_type == 'forest':
+    hyperparameters_df = load_run_key(
+        os.path.join(code_dir, task_name + '_runkey.txt'),
+        model_type,
+        fold_n
+    )
 
-        output_dir = (
-            feature_dir
-            + 'gleason_3_vs_4_with_sara/v2/'
-        )
+    csv_pattern = os.path.join(
+        output_dir,
+        task_name + '_outer_fold_test_'
+        + str(fold_n).zfill(5)
+        + '_run_*_tile_mean_test_scores.csv'
+    )
 
-        code_dir = (
-            '/nemo/project/proj-sahai-tme-ml/working/codebase/local/module/'
-            'prostate_recurrence/model_evaluation/'
-            'gleason_3_vs_4_with_sara/v2/'
-        )
+    run_id, rfe_model = select_best_rfecv_model(
+        glob(csv_pattern),
+        set(hyperparameters_df.index)
+    )
 
-        hyperparameters_df = pd.read_csv(
-            os.path.join(
-                code_dir,
-                'quad_1000_gleason_3_vs_4_nested_5_folds_v2_runkey.txt'
-            ),
-            sep=' ',
-            header=None
-        )
+    # The Random Forest RFECV runs used balanced class weights.
+    extra_params = (
+        {'class_weight': 'balanced'} if model_type == 'rf'
+        else {}
+    )
 
-        hyperparameters_df.drop(
-            columns=[7],
-            inplace=True
-        )
-
-        hyperparameters_df = hyperparameters_df.rename(
-            columns={
-                0: 'name',
-                1: 'fold',
-                2: 'n_estimator',
-                3: 'max_depth',
-                4: 'min_samples_split',
-                5: 'min_samples_leaf',
-                6: 'max_feature'
-            }
-        )
-
-        hyperparameters_df = hyperparameters_df[
-            hyperparameters_df.fold == 0
-        ]
-
-        hyperparameters_df = hyperparameters_df.loc[0:384]
-
-        csv_pattern = os.path.join(
-            output_dir,
-            'rf_gleason_3_vs_4_quadrant_1000_total_outer_folds_5_'
-            'outer_fold_test_'
-            + str(fold_n).zfill(5)
-            + '_run_*_roc_auc_seed_31_tile_foresttumour_gr_0_7_'
-            'rfe_mean_test_scores.csv'
-        )
-
-        score_csv_paths = sorted(
-            glob(csv_pattern)
-        )
-
-        # Use the existing selection logic directly.
-        test_score = []
-        candidate_csv_paths = []
-
-        for csv_path in score_csv_paths:
-
-            df_score = pd.read_csv(
-                csv_path,
-                low_memory=False
-            )
-
-            score = np.max(
-                df_score.Mean_Test_Scores
-            )
-
-            if not test_score or score >= np.max(test_score):
-                test_score.append(score)
-                candidate_csv_paths.append(csv_path)
-
-        sav_file = candidate_csv_paths[-1].replace(
-            '_mean_test_scores.csv',
-            '.sav'
-        )
-
-        match = re.search(
-            r"(?<=run_)\d+(?=_roc)",
-            candidate_csv_paths[-1]
-        )
-
-        run_id = int(match.group())
-
-        with open(sav_file, 'rb') as f:
-            rfe_model = pickle.load(f)
-
-        model_params = {
-            'n_estimators': hyperparameters_df.loc[run_id].n_estimator,
-            'max_depth': hyperparameters_df.loc[run_id].max_depth,
-            'min_samples_split': hyperparameters_df.loc[run_id].min_samples_split,
-            'min_samples_leaf': hyperparameters_df.loc[run_id].min_samples_leaf,
-            'max_features': hyperparameters_df.loc[run_id].max_feature,
-            'random_state': 8,
-            'class_weight': 'balanced'
-        }
-
-        for param, value in model_params.items():
-
-            if isinstance(value, str):
-
-                try:
-                    model_params[param] = float(value)
-
-                except ValueError:
-                    pass
-
-        model = RandomForestClassifier(
-            **model_params
-        )
-
-
-    elif model_type == 'xgboost':
-
-        output_dir = (
-            feature_dir
-            + 'gleason_3_vs_4_with_sara/xgboost_v2/'
-        )
-
-        code_dir = (
-            '/nemo/project/proj-sahai-tme-ml/working/codebase/local/module/'
-            'prostate_recurrence/model_evaluation/'
-            'gleason_3_vs_4_with_sara/xgboost_v2/'
-        )
-
-        hyperparameters_df = pd.read_csv(
-            os.path.join(
-                code_dir,
-                'xg_quad_1000_gleason_3_vs_4_nested_5_folds_v2_runkey.txt'
-            ),
-            sep=' ',
-            header=None
-        )
-
-        hyperparameters_df.drop(
-            columns=[10],
-            inplace=True
-        )
-
-        hyperparameters_df = hyperparameters_df.rename(
-            columns={
-                0: 'name',
-                1: 'fold',
-                2: 'n_estimator',
-                3: 'max_depth',
-                4: 'learning_rate',
-                5: 'subsample',
-                6: 'colsample_bytree',
-                7: 'gamma',
-                8: 'scale_pos_weight',
-                9: 'min_child_weight'
-            }
-        )
-
-        hyperparameters_df = hyperparameters_df[
-            hyperparameters_df.fold == 0
-        ]
-
-        hyperparameters_df = hyperparameters_df.loc[0:4374]
-
-        valid_runs = set(
-            hyperparameters_df.index
-        )
-
-        csv_pattern = os.path.join(
-            output_dir,
-            'xgboost_gleason_3_vs_4_quadrant_1000_total_outer_folds_5_'
-            'outer_fold_test_'
-            + str(fold_n).zfill(5)
-            + '_run_*_roc_auc_tile_xgboosttumour_gr_0_7_'
-            'rfe_mean_test_scores.csv'
-        )
-
-        score_csv_paths = sorted(
-            glob(csv_pattern)
-        )
-
-        run_id, rfe_model = select_best_xgboost_model(
-            score_csv_paths,
-            valid_runs
-        )
-
-        model_params = {
-            'objective': 'binary:logistic',
-            'eval_metric': 'logloss',
-            'use_label_encoder': False,
-            'n_jobs': -1,
-            'random_state': 8,
-            'n_estimators': hyperparameters_df.loc[run_id].n_estimator,
-            'max_depth': hyperparameters_df.loc[run_id].max_depth,
-            'learning_rate': hyperparameters_df.loc[run_id].learning_rate,
-            'subsample': hyperparameters_df.loc[run_id].subsample,
-            'colsample_bytree': hyperparameters_df.loc[run_id].colsample_bytree,
-            'gamma': hyperparameters_df.loc[run_id].gamma,
-            'scale_pos_weight': hyperparameters_df.loc[run_id].scale_pos_weight,
-            'min_child_weight': hyperparameters_df.loc[run_id].min_child_weight
-        }
-
-        for param, value in model_params.items():
-
-            print(param)
-            print(value)
-
-            if isinstance(value, str):
-
-                try:
-                    model_params[param] = float(value)
-
-                except ValueError:
-                    pass
-
-        model = XGBClassifier(
-            **model_params
-        )
-
-
-    else:
-
-        raise ValueError(
-            "model_type must be either 'forest' or 'xgboost'"
-        )
+    model = build_model(
+        model_type,
+        hyperparameters_df.loc[run_id],
+        **extra_params
+    )
 
 
     # ============================================================
@@ -1205,16 +1392,14 @@ def generate_gleason_tile_probabilities(fold_n, model_type):
         .reset_index()
     )
 
-    folds_csv_file = code_dir + 'outer_folds_data.csv'
+    folds_csv_file = os.path.join(
+        FOLDS_DIR,
+        'outer_folds_data.csv'
+    )
 
-    (
-        stratification_df,
-        _,
-        fold_assignments
-    ) = patient_tile_stratifier(
+    _, _, fold_assignments = patient_tile_stratifier(
         stratification_df,
         gleason_df,
-        5,
         folds_csv_file
     )
 
@@ -1323,9 +1508,9 @@ def generate_gleason_tile_probabilities(fold_n, model_type):
     ] = test_probabilities
 
     output_filename = (
-        '/outer_fold_'
+        'outer_fold_'
         + str(fold_n).zfill(5)
-        + 'tile_level_gleason_probabilities.csv'
+        + '_tile_level_gleason_probabilities.csv'
     )
 
     print(
@@ -1368,371 +1553,140 @@ def generate_gleason_tile_probabilities(fold_n, model_type):
         shap_save_path
     )
 
+
+
+
+
+
 # ================================================================
-# Recurrent
+# Recurrence vs non-recurrence
 # ================================================================
 
 
-
-def generate_recurrent_tile_probabilities(bootstrap, fold_n, model_type):
+def generate_recurrent_tile_probabilities(shuffle, fold_n, model_type):
 
     # ============================================================
     # PATHS AND SETTINGS
     # ============================================================
 
-    feature_dir = (
-        '/nemo/project/proj-sahai-tme-ml/working/processed_data/'
-        'feature_engineering/clinical/prostate/chiip_cohort/slide_20X/'
-        'feature_analysis_v3/'
-    )
-
-    if model_type == 'xgboost':
-
-        outer_fold_output_dir = (
-            feature_dir +
-            'rfe_runs/'
-            'gleason_7_quad_1000_v8a_patient_level_svm_plus_tile_threshold_'
-            'f1score_removed_xgboost_outer_fold_' +
-            str(bootstrap) +
-            '/'
-        )
-
-        model_results_dir = (
-            feature_dir +
-            'rfe_runs/'
-            'gleason_7_quad_1000_v8a_ambiguous_removed_bootstrap_xgboost/'
-        )
-
-        code_dir = (
-            feature_dir +
-            'rfe_runs/'
-            'gleason_7_quad_1000_v8a_ambiguous_removed_bootstrap_xgboost/'
-        )
-
-    elif model_type == 'forest':
-
-        outer_fold_output_dir = (
-            feature_dir +
-            'rfe_runs/'
-            'gleason_7_quad_1000_v8a_patient_level_svm_plus_tile_threshold_'
-            'f1score_removed_outer_fold_' +
-            str(bootstrap) +
-            '/'
-        )
-
-        model_results_dir = (
-            feature_dir +
-            'rfe_runs/'
-            'gleason_7_quad_1000_v8a_ambiguous_removed_bootstrap/'
-        )
-
-        code_dir = (
-            feature_dir +
-            'rfe_runs/'
-            'gleason_7_quad_1000_v8a_ambiguous_removed_bootstrap/'
-        )
-
-    else:
+    if model_type not in ('rf', 'xgboost'):
         raise ValueError(
-            "model_type must be either 'xgboost' or 'forest'"
+            "model_type must be either 'rf' or 'xgboost'"
         )
-
-    os.makedirs(
-        outer_fold_output_dir,
-        exist_ok=True
-    )
 
     data_path = (
-        feature_dir +
-        'updated_tumour_boundary_quadrants_double_are_removed_df.csv'
-    )
-
-    folds_csv_file = (
-        code_dir +
-        'folds_random_' +
-        str(bootstrap).zfill(3) +
-        '.csv'
+        FEATURE_DIR
+        + 'normalised_recur_feature_df.csv'
     )
 
     tumour_proportion = 0.7
     tissue_proportion = 0.7
     max_rank = 1
 
+    task_name = 'recur_vs_nonrecur_' + model_type
 
-    # ============================================================
-    # MODEL-SPECIFIC SETUP
-    # ============================================================
+    output_dir = FEATURE_DIR + 'tile_level/' + task_name + '/'
 
-    if model_type == 'xgboost':
+    model_results_dir = os.path.join(
+        output_dir,
+        f'shuffle_{shuffle:03d}'
+    )
 
-        hyperparameters_df = pd.read_csv(
-            os.path.join(
-                code_dir,
-                'quad_1000_v8a_gleason_7_nested_5_folds_v8a_run_runkey.txt'
-            ),
-            sep=' ',
-            header=None
-        )
-
-        hyperparameters_df = hyperparameters_df.rename(
-            columns={
-                0: 'name',
-                1: 'fold',
-                2: 'n_estimator',
-                3: 'max_depth',
-                4: 'learning_rate',
-                5: 'subsample',
-                6: 'colsample_bytree',
-                7: 'gamma',
-                8: 'min_child_weight'
-            }
-        )
-
-        hyperparameters_df = hyperparameters_df[
-            hyperparameters_df.fold == 0
-        ]
-
-        hyperparameters_df = hyperparameters_df.loc[0:288]
-
-        bootstrap_csv_name = (
-            'xgboost_recurrence_quadrant_1000_total_outer_folds_5_bootstrap_' +
-            str(bootstrap)
-        )
-
-        csv_pattern = os.path.join(
-            model_results_dir,
-            bootstrap_csv_name +
-            '_outer_fold_test_' +
-            str(fold_n).zfill(5) +
-            '_run_*0_7*.csv'
-        )
-
-        score_csv_paths = sorted(
-            glob(csv_pattern)
-        )
-
-        run_id, rfe_model = select_best_xgboost_model(
-            score_csv_paths
-        )
-
-        xgb_params = {
-            'objective': 'binary:logistic',
-            'eval_metric': 'logloss',
-            'use_label_encoder': False,
-            'n_jobs': -1,
-            'random_state': 8,
-            'n_estimators': hyperparameters_df.loc[run_id].n_estimator,
-            'max_depth': hyperparameters_df.loc[run_id].max_depth,
-            'learning_rate': hyperparameters_df.loc[run_id].learning_rate,
-            'subsample': hyperparameters_df.loc[run_id].subsample,
-            'colsample_bytree': hyperparameters_df.loc[run_id].colsample_bytree,
-            'gamma': hyperparameters_df.loc[run_id].gamma,
-            'min_child_weight': hyperparameters_df.loc[run_id].min_child_weight
-        }
-
-        for param, value in xgb_params.items():
-            print(param)
-            print(value)
-
-            if isinstance(value, str):
-                try:
-                    xgb_params[param] = float(value)
-                except ValueError:
-                    pass
-
-        model = XGBClassifier(
-            **xgb_params
-        )
-
-    else:
-
-        module_path = os.path.abspath(
-            feature_dir +
-            'rfe_runs/'
-            'gleason_7_quad_1000_v8a_patient_level_svm_plus_tile_threshold_'
-            'f1score_removed_outer_fold_' +
-            str(bootstrap) +
-            '/'
-        )
-
-        if module_path not in sys.path:
-            sys.path.append(module_path)
-
-        import model_fitting_rfe as mf
-
-        hyperparameters_df = pd.read_csv(
-            os.path.join(
-                code_dir,
-                'quad_1000_v8a_gleason_7_nested_5_folds_v8a_run_runkey.txt'
-            ),
-            sep=' ',
-            header=None
-        )
-
-        hyperparameters_df.drop(
-            columns=[7],
-            inplace=True
-        )
-
-        hyperparameters_df = hyperparameters_df.rename(
-            columns={
-                0: 'name',
-                1: 'fold',
-                2: 'n_estimator',
-                3: 'max_depth',
-                4: 'min_samples_split',
-                5: 'min_samples_leaf',
-                6: 'max_feature'
-            }
-        )
-
-        hyperparameters_df = hyperparameters_df[
-            hyperparameters_df.fold == 0
-        ]
-
-        hyperparameters_df = hyperparameters_df.loc[0:162]
-
-        bootstrap_csv_name = (
-            'forest_recurrence_quadrant_1000_total_outer_folds_5_bootstrap_' +
-            str(bootstrap)
-        )
-
-        csv_pattern = os.path.join(
-            model_results_dir,
-            bootstrap_csv_name +
-            '_outer_fold_test_' +
-            str(fold_n).zfill(5) +
-            '_run_*0_7*.csv'
-        )
-
-        score_csv_paths = sorted(
-            glob(csv_pattern)
-        )
-
-        test_score = []
-        candidate_csv_paths = []
-
-        for csv_path in score_csv_paths:
-
-            with open(csv_path, 'r') as file:
-                df_score = pd.read_csv(
-                    file,
-                    low_memory=False
-                )
-
-            if not test_score:
-
-                test_score.append(
-                    np.max(df_score.Mean_Test_Scores)
-                )
-
-                candidate_csv_paths.append(
-                    csv_path
-                )
-
-            elif np.max(
-                df_score.Mean_Test_Scores
-            ) >= np.max(test_score):
-
-                test_score.append(
-                    np.max(df_score.Mean_Test_Scores)
-                )
-
-                candidate_csv_paths.append(
-                    csv_path
-                )
-
-        sav_file = candidate_csv_paths[-1].replace(
-            '_mean_test_scores.csv',
-            '.sav'
-        )
-
-        match = re.search(
-            r'(?<=run_)\d+(?=_roc)',
-            candidate_csv_paths[-1]
-        )
-
-        run = int(
-            match.group()
-        )
-
-        with open(sav_file, 'rb') as f:
-            rfe_model = pickle.load(f)
-
-        rf_classifier_params = {
-            'n_estimators': hyperparameters_df.loc[run].n_estimator,
-            'max_depth': hyperparameters_df.loc[run].max_depth,
-            'min_samples_split': hyperparameters_df.loc[run].min_samples_split,
-            'min_samples_leaf': hyperparameters_df.loc[run].min_samples_leaf,
-            'max_features': hyperparameters_df.loc[run].max_feature,
-            'random_state': 8
-        }
-
-        for param, value in rf_classifier_params.items():
-
-            if isinstance(value, str):
-                try:
-                    rf_classifier_params[param] = float(value)
-                except ValueError:
-                    pass
-
-        model = RandomForestClassifier(
-            **rf_classifier_params
-        )
+    code_dir = CODE_PARENT_DIR + task_name + '/'
 
 
     # ============================================================
-    # LOAD AND FILTER DATA
+    # SELECT BEST RFECV RUN AND BUILD MODEL
     # ============================================================
 
-    df = pd.read_csv(
+    hyperparameters_df = load_run_key(
+        os.path.join(code_dir, task_name + '.txt'),
+        model_type,
+        fold_n,
+        shuffle=shuffle
+    )
+
+    csv_pattern = os.path.join(
+        model_results_dir,
+        task_name + '_shuffle_'
+        + str(shuffle)
+        + '_outer_fold_test_'
+        + str(fold_n).zfill(5)
+        + '_run_*_tile_mean_test_scores.csv'
+    )
+
+    run_id, rfe_model = select_best_rfecv_model(
+        glob(csv_pattern),
+        set(hyperparameters_df.index)
+    )
+
+    model = build_model(
+        model_type,
+        hyperparameters_df.loc[run_id]
+    )
+
+
+    # ============================================================
+    # OUTPUT DIRECTORY
+    # ============================================================
+
+    outer_fold_output_dir = os.path.join(
+        output_dir,
+        'outer_fold_output',
+        f'shuffle_{shuffle:03d}'
+    )
+
+    os.makedirs(
+        outer_fold_output_dir,
+        exist_ok=True
+    )
+
+
+    # ============================================================
+    # LOAD AND PREPARE DATA
+    # ============================================================
+
+    feature_df = pd.read_csv(
         data_path,
         low_memory=False
     )
 
-    df = df[
-        df['tissue_proportion'] >= tissue_proportion
+    feature_df = feature_df[
+        feature_df['tissue_proportion'] >= tissue_proportion
     ]
 
-    df = df[
-        df['tumour_proportion'] >= tumour_proportion
+    feature_df = feature_df[
+        feature_df['tumour_proportion'] >= tumour_proportion
     ]
 
-    df = df[
-        (df['gleason'] == 1) |
-        (df['gleason'] == 2)
+    feature_df = feature_df[
+        (feature_df['gleason'] == 1)
+        | (feature_df['gleason'] == 2)
     ]
 
-    df = df.reset_index(
+    feature_df = feature_df.reset_index(
         drop=True
     )
 
-
-    # ============================================================
-    # CREATE CLINICAL SCORE
-    # ============================================================
-
     conditions = [
-        (df['gleason'] == 1) & (df['case'] == 1.0),
-        (df['gleason'] == 2) & (df['case'] == 1.0),
-        (df['gleason'] == 1) & (df['case'] == 0.0),
-        (df['gleason'] == 2) & (df['case'] == 0.0)
+        (feature_df['gleason'] == 1) & (feature_df['case'] == 1.0),
+        (feature_df['gleason'] == 2) & (feature_df['case'] == 1.0),
+        (feature_df['gleason'] == 1) & (feature_df['case'] == 0.0),
+        (feature_df['gleason'] == 2) & (feature_df['case'] == 0.0)
     ]
 
-    values = range(0, 4)
-
-    df['clinical_score'] = np.select(
+    feature_df['clinical_score'] = np.select(
         conditions,
-        values
+        range(0, 4)
     )
 
 
     # ============================================================
-    # CREATE PATIENT-LEVEL STRATIFICATION DATA
+    # PATIENT-LEVEL STRATIFICATION
     # ============================================================
 
     patient_ids = list(
-        df.patient_id.unique()
+        feature_df['patient_id'].unique()
     )
 
     gleasons = []
@@ -1742,37 +1696,45 @@ def generate_recurrent_tile_probabilities(bootstrap, fold_n, model_type):
 
     for patient_id in patient_ids:
 
+        patient_tiles_df = feature_df[
+            feature_df['patient_id'] == patient_id
+        ]
+
         gleasons.append(
-            df[df.patient_id == patient_id].gleason.unique()[0]
+            patient_tiles_df['gleason'].unique()[0]
         )
 
         cases.append(
-            df[df.patient_id == patient_id].case.unique()[0]
+            patient_tiles_df['case'].unique()[0]
         )
 
         clinical_scores.append(
-            df[df.patient_id == patient_id].clinical_score.unique()[0]
+            patient_tiles_df['clinical_score'].unique()[0]
         )
 
         total_tiles.append(
-            len(
-                df[df.patient_id == patient_id].case
-            )
+            len(patient_tiles_df)
         )
 
     patient_df = pd.DataFrame({
         'patient_id': patient_ids,
         'gleason': gleasons,
         'case': cases,
-        'total_tiles': total_tiles,
-        'clinical_score': clinical_scores
+        'clinical_score': clinical_scores,
+        'total_tiles': total_tiles
     })
 
     stratification_df = (
         patient_df
         .sort_values(
-            by=['clinical_score', 'total_tiles'],
-            ascending=[True, False]
+            by=[
+                'clinical_score',
+                'total_tiles'
+            ],
+            ascending=[
+                True,
+                False
+            ]
         )
         .copy()
         .reset_index()
@@ -1783,30 +1745,29 @@ def generate_recurrent_tile_probabilities(bootstrap, fold_n, model_type):
     # CREATE FOLD ASSIGNMENTS
     # ============================================================
 
-    (
+    folds_csv_file = os.path.join(
+        FOLDS_DIR,
+        f'folds_random_{shuffle:03d}.csv'
+    )
+
+    _, _, fold_assignments = patient_tile_stratifier(
         stratification_df,
-        _,
-        fold_assignments
-    ) = patient_tile_stratifier(
-        stratification_df,
-        df,
-        5,
+        feature_df,
         folds_csv_file
     )
 
 
-
     # ============================================================
-    # CREATE OUTER-FOLD TRAINING AND TEST DATA
+    # TRAIN/TEST SPLIT
     # ============================================================
 
-    df_train = df[
+    df_train = feature_df[
         fold_assignments != fold_n
     ].reset_index(
         drop=True
     )
 
-    df_test = df[
+    df_test = feature_df[
         fold_assignments == fold_n
     ].reset_index(
         drop=True
@@ -1817,64 +1778,66 @@ def generate_recurrent_tile_probabilities(bootstrap, fold_n, model_type):
     # PREPARE TRAINING AND TEST DATA
     # ============================================================
 
-    metadata_columns = [
+    predictor_exclusion_columns = [
         'patient_id',
-        'slide',
+        'slide_id',
+        'area',
+        'decision',
         'case',
-        'gleason',
+        'scene',
+        'tile',
+        'quadrant',
+        'clinical_score',
         'tissue_proportion',
-        'tumour_proportion',
-        'clinical_score'
+        'tumour_proportion'
     ]
 
     X_train = df_train.drop(
-        metadata_columns,
+        predictor_exclusion_columns,
         axis=1
     ).copy()
 
     y_train = df_train['case']
 
     X_test = df_test.drop(
-        metadata_columns,
+        predictor_exclusion_columns,
         axis=1
     ).copy()
 
+    y_test = df_test['case']
+
+    # Ensure the prediction data have precisely the same feature
+    # columns, in the same order, as the training data.
+    X_test = X_test.reindex(
+        columns=X_train.columns
+    )
+
 
     # ============================================================
-    # SELECT RFE FEATURES
+    # RFE FEATURE SELECTION
     # ============================================================
 
-    X_train_subset_df, X_test_subset_df = select_rfe_features(
+    X_train_rfe, X_test_rfe = select_rfe_features(
         X_train,
         X_test,
         rfe_model,
         max_rank
     )
 
+    print('number of columns: ')
+    print(X_train_rfe.shape[1])
+
 
     # ============================================================
     # FIT MODEL AND PREDICT
     # ============================================================
 
-    if model_type == 'xgboost':
-
-        test_probabilities = fit_and_predict(
-            model,
-            X_train_subset_df,
-            y_train,
-            X_test_subset_df
-        )
-
-    else:
-
-        model.fit(
-            X_train_subset_df,
-            y_train
-        )
-
-        test_probabilities = model.predict_proba(
-            X_test_subset_df
-        )[:, 1]
+    test_probabilities = fit_and_predict(
+        model,
+        X_train_rfe,
+        y_train,
+        X_test_rfe
+    )
 
 
     # ============================================================
@@ -1883,10 +1846,12 @@ def generate_recurrent_tile_probabilities(bootstrap, fold_n, model_type):
 
     metadata_columns_output = [
         'patient_id',
-        'slide',
-        'x',
-        'y',
+        'slide_id',
         'case',
+        'scene',
+        'tile',
+        'quadrant',
+        'clinical_score',
         'gleason',
         'tissue_proportion',
         'tumour_proportion'
@@ -1896,25 +1861,20 @@ def generate_recurrent_tile_probabilities(bootstrap, fold_n, model_type):
         metadata_columns_output
     ].copy()
 
-    recurrence_probabilities_df.loc[:, 'prob_recurrence'] = (
-        test_probabilities
+    recurrence_probabilities_df.loc[
+        :,
+        'prob_recurrence'
+    ] = test_probabilities
+
+    output_filename = (
+        'shuffle_'
+        + str(shuffle).zfill(3)
+        + '_outer_fold_'
+        + str(fold_n).zfill(5)
+        + '_tile_level_recur_probabilities_'
+        + model_type
+        + '.csv'
     )
-
-    if model_type == 'xgboost':
-
-        output_filename = (
-            'outer_fold_' +
-            str(fold_n).zfill(5) +
-            'tile_level_recur_probabilities_xgboost.csv'
-        )
-
-    else:
-
-        output_filename = (
-            'outer_fold_' +
-            str(fold_n).zfill(5) +
-            'tile_level_recur_probabilities_forest.csv'
-        )
 
     print(
         os.path.join(
@@ -1932,14 +1892,29 @@ def generate_recurrent_tile_probabilities(bootstrap, fold_n, model_type):
     )
 
 
+    # ============================================================
+    # CALCULATE ROC AUC
+    # ============================================================
+
+    test_roc_auc = roc_auc_score(
+        y_test,
+        test_probabilities
+    )
+
+    print('roc_auc:')
+    print(test_roc_auc)
+
 
     # ============================================================
-    # SHAP
+    # CALCULATE AND SAVE SHAP VALUES
     # ============================================================
+
+    print("Fitting SHAP values...")
 
     shap_save_path = os.path.join(
         outer_fold_output_dir,
         (
+            f'shuffle_{shuffle:03d}_'
             f'outer_fold_{str(fold_n).zfill(5)}'
             f'_shap_output.pkl'
         )
@@ -1947,8 +1922,6 @@ def generate_recurrent_tile_probabilities(bootstrap, fold_n, model_type):
 
     calculate_and_save_shap(
         model,
-        X_test_subset_df,
+        X_test_rfe,
         shap_save_path
     )
-
-

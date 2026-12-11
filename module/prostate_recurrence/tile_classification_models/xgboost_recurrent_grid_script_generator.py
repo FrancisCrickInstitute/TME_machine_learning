@@ -1,587 +1,582 @@
+
 # ============================================================
 # IMPORTS
 # ============================================================
 
+import os
 import itertools
 import numpy as np
 
 
 # ============================================================
-# PATHS AND SETTINGS
+# GENERATOR PATHS AND SETTINGS
 # ============================================================
 
-main_path = (
-    "/nemo/project/proj-sahai-tme-ml/working/codebase/local/module/"
-    "prostate_recurrence/model_evaluation/recurrence_status_tile/"
-    "rfe_runs/gleason_7_quad_1000_v8a_ambiguous_removed_bootstrap_xgboost/"
+# Directory to which the generated run scripts and run key are written.
+# tile_model_fitting.py (CODE_PARENT_DIR) reads the run key from here.
+code_dir = (
+    "Y:/codebase/module/prostate_recurrence/model_evaluation/"
+    "tile_level/recur_vs_nonrecur_xgboost/"
 )
 
-n_bootstraps = 30
+os.makedirs(code_dir, exist_ok=True)
+
+# Directory containing this generator, tile_model_fitting.py and the
+# fold-assignment CSVs. Generated scripts add it to sys.path.
+module_dir = os.path.dirname(
+    os.path.abspath(__file__)
+).replace(os.sep, '/')
+
+
+
+# Number of outer cross-validation folds.
 n_outer_folds = 5
 
-file_input_name = (
-    'quad_1000_v8a_gleason_7_nested_5_folds_v8a_run_'
+# Number of shuffle iterations.
+# The shuffle indices below run from 20 to 49 inclusive.
+n_shuffles = 30
+
+
+# The run key records the parameters used to generate each run script.
+# Each entry can subsequently be used to identify the model configuration.
+run_key_path = os.path.join(
+    code_dir,
+    "recur_vs_nonrecur_xgboost.txt"
 )
 
-keyfilename = (
-    main_path
-    + "/"
-    + file_input_name
-    + "runkey.txt"
-)
+# Start a fresh run key every time the generator runs. Appending to an
+# existing key would leave stale rows from earlier grids, which
+# tile_model_fitting.load_run_key() would then reject as duplicates.
+open(run_key_path, "w").close()
 
 
 # ============================================================
-# OUTER FOLDS
+# OUTER FOLDS AND shuffleS
 # ============================================================
 
-bootstraps = np.arange(20,20+n_bootstraps)
-outer_folds = np.arange(n_outer_folds)
+# Generate the outer-fold and shuffle indices.
+outer_fold_indices = np.arange(n_outer_folds)
+shuffle_indices = np.arange(20, 20 + n_shuffles)
 
 
 # ============================================================
 # XGBOOST PARAMETER GRID
 # ============================================================
 
-n_estimators       = [100, 200]        
-max_depths         = [3, 5, 7]         
-learning_rates     = [0.05, 0.1]       
-subsamples         = [0.7, 1.0]        
-colsample_bytrees  = [0.7, 1.0]        
-gammas             = [0, 1]            
-min_child_weights  = [1, 5, 10]        
-scale_pos_weights  = [1.0]                
-
-
-# ============================================================
-# GENERATE ALL PARAMETER COMBINATIONS
-# ============================================================
-
-parameter_combinations = list(
-    itertools.product(
-        n_estimators,
-        max_depths,
-        learning_rates,
-        subsamples,
-        colsample_bytrees,
-        gammas,
-        scale_pos_weights,
-        min_child_weights,
-    )
-)
-
-print(
-    f"Number of parameter combinations: "
-    f"{len(parameter_combinations)}"
-)
+# Define the XGBoost hyperparameter values to evaluate.
+# Every possible combination is generated for each shuffle
+# and outer-fold combination.
+n_estimators_grid = [100, 200]
+max_depth_grid = [3, 5, 7]
+learning_rate_grid = [0.05, 0.1]
+subsample_grid = [0.7, 1.0]
+colsample_bytree_grid = [0.7, 1.0]
+gamma_grid = [0, 1]
+scale_pos_weight_grid = [1.0]
+min_child_weight_grid = [1, 5, 10]
 
 
 # ============================================================
 # GENERATE RUN FILES
 # ============================================================
 
+# Generate a separate set of model runs for each shuffle
+# and outer-fold combination.
+for shuffle in shuffle_indices:
 
+    # Name of the predefined outer-fold assignment file
+    # associated with this shuffle.
+    shuffle_fold_filename = (
+        f"folds_random_{str(shuffle).zfill(3)}"
+    )
 
+    for outer_fold in outer_fold_indices:
 
+        # Reset the run index for each shuffle/outer-fold pair.
+        run_index = 0
 
-
-for bootstrap in bootstraps:
-    col_name = f'folds_random_{str(bootstrap).zfill(3)}'
- 
-    for outer_fold in outer_folds:
-
-        counter = 0
-
-        file_input_name = (
-            'xg_boost_nested_cv_gleason_7_quad_1000_v8a_ambiguous_removed_forest_outer_bootstrap_'
-            + str(bootstrap).zfill(3)
-            + '_fold_'
+        # Construct the prefix for the generated Python scripts.
+        # Both the shuffle and outer fold are included in the name.
+        run_file_prefix = (
+            "recur_vs_nonrecur_xgboost_shuffle_"
+            + str(shuffle).zfill(3)
+            + "_fold_"
             + str(outer_fold).zfill(5)
-            + '_v0_run_'
+            + "_run_"
+        )
+
+        # Generate every combination of XGBoost parameters.
+        # The ordering matches the original parameter grid:
+        # n_estimators, max_depth, learning_rate, subsample,
+        # colsample_bytree, gamma, scale_pos_weight,
+        # then min_child_weight.
+        xgboost_parameter_grid = itertools.product(
+            n_estimators_grid,
+            max_depth_grid,
+            learning_rate_grid,
+            subsample_grid,
+            colsample_bytree_grid,
+            gamma_grid,
+            scale_pos_weight_grid,
+            min_child_weight_grid
         )
 
         for (
-            n_estimator,
+            n_estimators,
             max_depth,
             learning_rate,
             subsample,
             colsample_bytree,
             gamma,
             scale_pos_weight,
-            min_child_weight,
-        ) in parameter_combinations:
-
-            # ----------------------------------------------------
-            # Write run information to key file
-            # ----------------------------------------------------
-
-            with open(keyfilename, "a") as f:
-
-                f.write(
-                    "Fold_"
-                    + str(outer_fold).zfill(5)
-                    + "_Run_"
-                    + str(counter).zfill(5)
-                )
-
-                f.write(
-                    " %d %d %d %f %f %f %f %f %d\n"
-                    % (
-                        outer_fold,
-                        n_estimator,
-                        max_depth,
-                        learning_rate,
-                        subsample,
-                        colsample_bytree,
-                        gamma,
-                        scale_pos_weight,
-                        min_child_weight,
-                    )
-                )
+            min_child_weight
+        ) in xgboost_parameter_grid:
 
 
-            # ----------------------------------------------------
-            # Create Python run file
-            # ----------------------------------------------------
+            # ------------------------------------------------
+            # WRITE RUN INFORMATION TO KEY FILE
+            # ------------------------------------------------
 
-            filename = (
-                main_path
-                + file_input_name
-                + str(counter).zfill(5)
-                + ".py"
+            # Identify the current shuffle/outer-fold/run combination.
+            # Including the shuffle ensures that run IDs are unique
+            # across all shuffle iterations.
+            run_id = (
+                f"shuffle_{shuffle:03d}_"
+                f"Fold_{outer_fold:05d}_"
+                f"Run_{run_index:05d}"
             )
 
-            with open(filename, "w") as f:
-
-
-
-
-
-
-                f.write("# ============================================================\n")
-                f.write("# IMPORTS\n")
-                f.write("# ============================================================\n")
-                f.write("\n")
-                f.write("import os\n")
-                f.write("\n")
-                f.write("import pandas as pd\n")
-                f.write("import numpy as np\n")
-                f.write("\n")
-                f.write("from sklearn.metrics import make_scorer, roc_auc_score\n")
-                f.write("from xgboost import XGBClassifier\n")
-                f.write("\n")
-                f.write("import tile_model_fitting as tmf\n")
-                f.write("\n")
-                f.write("\n")
-
-                f.write("# ============================================================\n")
-                f.write("# PATHS\n")
-                f.write("# ============================================================\n")
-                f.write("\n")
-                f.write("main_path = (\n")
-                f.write("    '/nemo/project/proj-sahai-tme-ml/working/codebase/local/module/'\n")
-                f.write("    'prostate_recurrence/model_evaluation/recurrence_status_tile/'\n")
-                f.write("    'rfe_runs/gleason_7_quad_1000_v8a_ambiguous_removed_bootstrap_xgboost/'\n")
-                f.write(")\n")
-                f.write("\n")
-
-                f.write("output_dir = (\n")
-                f.write("    '/nemo/project/proj-sahai-tme-ml/working/processed_data/'\n")
-                f.write("    'feature_engineering/clinical/prostate/chiip_cohort/slide_20X/'\n")
-                f.write("    'feature_analysis_v3/rfe_runs/'\n")
-                f.write("    'gleason_7_quad_1000_v8a_ambiguous_removed_bootstrap_xgboost/'\n")
-                f.write(")\n")
-                f.write("\n")
-
-                f.write("input_dir = (\n")
-                f.write("    '/nemo/project/proj-sahai-tme-ml/working/processed_data/'\n")
-                f.write("    'feature_engineering/clinical/prostate/chiip_cohort/slide_20X/'\n")
-                f.write("    'feature_analysis_v3/'\n")
-                f.write(")\n")
-                f.write("\n")
-                f.write("\n")
-
-                f.write("# ============================================================\n")
-                f.write("# PARAMETERS\n")
-                f.write("# ============================================================\n")
-                f.write("\n")
-                f.write("steps = 10\n")
-                f.write("no_inner_folds = 5\n")
-                f.write("model_random_seed = 31\n")
-                f.write("\n")
-                f.write("tumour_proportion = 0.7\n")
-                f.write("tissue_proportion = 0.7\n")
-                f.write("\n")
-                f.write("\n")
-
-                f.write("# ============================================================\n")
-                f.write("# LOAD AND FILTER DATA\n")
-                f.write("# ============================================================\n")
-                f.write("\n")
-                f.write("data_dir = (\n")
-                f.write("    input_dir\n")
-                f.write("    + 'updated_tumour_boundary_quadrants_double_are_removed_df.csv'\n")
-                f.write(")\n")
-                f.write("\n")
-
-                f.write("df = pd.read_csv(\n")
-                f.write("    data_dir,\n")
-                f.write("    low_memory=False\n")
-                f.write(")\n")
-                f.write("\n")
-
-                f.write("df = df[df['tissue_proportion'] >= tissue_proportion]\n")
-                f.write("\n")
-                f.write("df = df[df['tumour_proportion'] >= tumour_proportion]\n")
-                f.write("\n")
-
-                f.write("df = df[\n")
-                f.write("    (df['gleason'] == 1)\n")
-                f.write("    | (df['gleason'] == 2)\n")
-                f.write("]\n")
-                f.write("\n")
-
-                f.write("df = df.reset_index(drop=True)\n")
-                f.write("\n")
-
-                f.write("print(df.head())\n")
-                f.write("\n")
-                f.write("\n")
-
-                f.write("# ============================================================\n")
-                f.write("# CREATE CLINICAL SCORE\n")
-                f.write("# ============================================================\n")
-                f.write("\n")
-                f.write("patient_ids = list(df.patient_id.unique())\n")
-                f.write("\n")
-
-                f.write("conditions = [\n")
-                f.write("    (df['gleason'] == 1) & (df['case'] == 1.0),\n")
-                f.write("    (df['gleason'] == 2) & (df['case'] == 1.0),\n")
-                f.write("    (df['gleason'] == 1) & (df['case'] == 0.0),\n")
-                f.write("    (df['gleason'] == 2) & (df['case'] == 0.0),\n")
-                f.write("]\n")
-                f.write("\n")
-
-                f.write("values = range(0, 4)\n")
-                f.write("\n")
-
-                f.write("df['clinical_score'] = np.select(\n")
-                f.write("    conditions,\n")
-                f.write("    values\n")
-                f.write(")\n")
-                f.write("\n")
-                f.write("\n")
-
-                f.write("# ============================================================\n")
-                f.write("# CREATE PATIENT-LEVEL STRATIFICATION DATA\n")
-                f.write("# ============================================================\n")
-                f.write("\n")
-                f.write("gleasons = []\n")
-                f.write("cases = []\n")
-                f.write("total_tiles = []\n")
-                f.write("clinical_scores = []\n")
-                f.write("\n")
-
-                f.write("for patient_id in patient_ids:\n")
-                f.write("\n")
-
-                f.write("    gleasons.append(\n")
-                f.write("        df[df.patient_id == patient_id].gleason.unique()[0]\n")
-                f.write("    )\n")
-                f.write("\n")
-
-                f.write("    cases.append(\n")
-                f.write("        df[df.patient_id == patient_id].case.unique()[0]\n")
-                f.write("    )\n")
-                f.write("\n")
-
-                f.write("    clinical_scores.append(\n")
-                f.write("        df[df.patient_id == patient_id].clinical_score.unique()[0]\n")
-                f.write("    )\n")
-                f.write("\n")
-
-                f.write("    total_tiles.append(\n")
-                f.write("        len(df[df.patient_id == patient_id].case)\n")
-                f.write("    )\n")
-                f.write("\n")
-
-                f.write("\n")
-
-                f.write("df_patient = pd.DataFrame({\n")
-                f.write("    'patient_id': patient_ids,\n")
-                f.write("    'gleason': gleasons,\n")
-                f.write("    'case': cases,\n")
-                f.write("    'clinical_score': clinical_scores,\n")
-                f.write("    'total_tiles': total_tiles,\n")
-                f.write("})\n")
-                f.write("\n")
-
-                f.write("df_strat = (\n")
-                f.write("    df_patient\n")
-                f.write("    .sort_values(\n")
-                f.write("        by=['clinical_score', 'total_tiles'],\n")
-                f.write("        ascending=[True, False]\n")
-                f.write("    )\n")
-                f.write("    .copy()\n")
-                f.write("    .reset_index()\n")
-                f.write(")\n")
-                f.write("\n")
-                f.write("\n")
-
-                f.write("# ============================================================\n")
-                f.write("# OUTER FOLD\n")
-                f.write("# ============================================================\n")
-                f.write("\n")
-                f.write(f"folds_csv_file = main_path + '{col_name}.csv'\n")
-                f.write("\n")
-
-                f.write("df_strat, predefined_splits, predefined_splits_array = (\n")
-                f.write("    tmf.patient_tile_stratifier(\n")
-                f.write("        df_strat,\n")
-                f.write("        df,\n")
-                f.write("        5,\n")
-                f.write("        folds_csv_file\n")
-                f.write("    )\n")
-                f.write(")\n")
-                f.write("\n")
-                f.write("\n")
-
-                f.write("# ============================================================\n")
-                f.write("# CREATE OUTER-FOLD TRAINING DATA\n")
-                f.write("# ============================================================\n")
-                f.write("\n")
-
-                f.write("df_train = df[predefined_splits_array != ")
-                f.write("%d" % outer_fold)
-                f.write("]\n")
-                f.write("\n")
-
-                f.write("df_train = df_train.reset_index(drop=True)\n")
-                f.write("\n")
-                f.write("\n")
-
-                f.write("# ============================================================\n")
-                f.write("# CREATE INNER-FOLD PATIENT STRATIFICATION DATA\n")
-                f.write("# ============================================================\n")
-                f.write("\n")
-                f.write("patient_ids = list(df_train.patient_id.unique())\n")
-                f.write("\n")
-
-                f.write("gleasons = []\n")
-                f.write("cases = []\n")
-                f.write("clinical_scores = []\n")
-                f.write("total_tiles = []\n")
-                f.write("\n")
-
-                f.write("for patient_id in patient_ids:\n")
-                f.write("\n")
-
-                f.write("    gleasons.append(\n")
-                f.write("        df_train[df_train.patient_id == patient_id].gleason.unique()[0]\n")
-                f.write("    )\n")
-                f.write("\n")
-
-                f.write("    cases.append(\n")
-                f.write("        df_train[df_train.patient_id == patient_id].case.unique()[0]\n")
-                f.write("    )\n")
-                f.write("\n")
-
-                f.write("    clinical_scores.append(\n")
-                f.write("        df_train[\n")
-                f.write("            df_train.patient_id == patient_id\n")
-                f.write("        ].clinical_score.unique()[0]\n")
-                f.write("    )\n")
-                f.write("\n")
-
-                f.write("    # Deliberately uses df rather than df_train to preserve\n")
-                f.write("    # the original implementation exactly.\n")
-                f.write("    total_tiles.append(\n")
-                f.write("        len(df[df.patient_id == patient_id].case)\n")
-                f.write("    )\n")
-                f.write("\n")
-                f.write("\n")
-
-                f.write("df_patient = pd.DataFrame({\n")
-                f.write("    'patient_id': patient_ids,\n")
-                f.write("    'gleason': gleasons,\n")
-                f.write("    'case': cases,\n")
-                f.write("    'clinical_score': clinical_scores,\n")
-                f.write("    'total_tiles': total_tiles,\n")
-                f.write("})\n")
-                f.write("\n")
-
-                f.write("df_strat = (\n")
-                f.write("    df_patient\n")
-                f.write("    .sort_values(\n")
-                f.write("        by=['clinical_score', 'total_tiles'],\n")
-                f.write("        ascending=[True, False]\n")
-                f.write("    )\n")
-                f.write("    .copy()\n")
-                f.write("    .reset_index()\n")
-                f.write(")\n")
-                f.write("\n")
-                f.write("\n")
-
-                f.write("# ============================================================\n")
-                f.write("# INNER FOLD\n")
-                f.write("# ============================================================\n")
-                f.write("\n")
-
-                f.write("folds_csv_file = main_path + 'inner_folds_")
-                f.write("%d" % outer_fold)
-                f.write("_data.csv'\n")
-                f.write("\n")
-                f.write("\n")
-
-                f.write("# ============================================================\n")
-                f.write("# PREPARE TRAINING DATA\n")
-                f.write("# ============================================================\n")
-                f.write("\n")
-
-                f.write("X_train = df_train.drop(\n")
-                f.write("    [\n")
-                f.write("        'patient_id',\n")
-                f.write("        'slide_id',\n")
-                f.write("        'area',\n")
-                f.write("        'decision',\n")
-                f.write("        'case',\n")
-                f.write("        'scene',\n")
-                f.write("        'tile',\n")
-                f.write("        'quadrant',\n")
-                f.write("        'clinical_score',\n")
-                f.write("        'tissue_proportion',\n")
-                f.write("        'tumour_proportion',\n")
-                f.write("    ],\n")
-                f.write("    axis=1\n")
-                f.write(").copy()\n")
-                f.write("\n")
-
-                f.write("y_train = df_train['case']\n")
-                f.write("\n")
-                f.write("\n")
-
-                f.write("# ============================================================\n")
-                f.write("# XGBOOST MODEL\n")
-                f.write("# ============================================================\n")
-                f.write("\n")
-
-                f.write("xg_classifier = XGBClassifier(\n")
-                f.write("    objective='binary:logistic',\n")
-                f.write("    eval_metric='logloss',\n")
-                f.write("    use_label_encoder=False,\n")
-                f.write("    n_jobs=-1,\n")
-                f.write("    random_state=8,\n")
-                f.write("    n_estimators=")
-                f.write("%d" % n_estimator)
-                f.write(",\n")
-                f.write("    max_depth=")
-                f.write("%d" % max_depth)
-                f.write(",\n")
-                f.write("    learning_rate=")
-                f.write("%f" % learning_rate)
-                f.write(",\n")
-                f.write("    subsample=")
-                f.write("%f" % subsample)
-                f.write(",\n")
-                f.write("    colsample_bytree=")
-                f.write("%f" % colsample_bytree)
-                f.write(",\n")
-                f.write("    gamma=")
-                f.write("%f" % gamma)
-                f.write(",\n")
-                f.write("    scale_pos_weight=")
-                f.write("%f" % scale_pos_weight)
-                f.write(",\n")
-                f.write("    min_child_weight=")
-                f.write("%d" % min_child_weight)
-                f.write("\n")
-                f.write(")\n")
-                f.write("\n")
-                f.write("\n")
-
-                f.write("# ============================================================\n")
-                f.write("# SCORING\n")
-                f.write("# ============================================================\n")
-                f.write("\n")
-
-                f.write("rocauc = make_scorer(\n")
-                f.write("    roc_auc_score,\n")
-                f.write("    needs_threshold=True\n")
-                f.write(")\n")
-                f.write("\n")
-                f.write("\n")
-
-                f.write("# ============================================================\n")
-                f.write("# OUTPUT FILE NAME\n")
-                f.write("# ============================================================\n")
-                f.write("\n")
-
-                f.write("save_name = (\n")
-                f.write("\'xgboost_recurrence_quadrant_1000_total_outer_folds_\'")
-                f.write("+ str(")
-                f.write("%d" % n_outer_folds)
-                f.write(")"
-                f.write("+ \'_bootstrap_\'")
-                f.write(" + str(")
-                f.write("%d" % bootstrap)
-                f.write(")")
-                f.write(" + \'_outer_fold_test_\'") 
-                f.write("+ str(")
-                f.write("%d" % outer_fold)
-                f.write(").zfill(5)")
-                f.write("+\'_run_\'")
-                f.write("+ str(")
-                f.write("%d" % counter)
-                f.write(").zfill(5)")
-                f.write("+\'_roc_auc_seed_\'")
-                f.write("+str(model_random_seed)")
-                f.write("+\'_\')\n")
-                f.write(")\n")
-                f.write("\n")
-                f.write("\n")
-
-
-                f.write("# ============================================================\n")
-                f.write("# RFECV\n")
-                f.write("# ============================================================\n")
-                f.write("\n")
-
-                f.write("print(X_train)\n")
-                f.write("\n")
-
-                f.write("tmf.rfecv(\n")
-                f.write("    output_dir=output_dir,\n")
-                f.write("    df_train=df_train,\n")
-                f.write("    df_strat=df_strat,\n")
-                f.write("    folds_csv_file=folds_csv_file,\n")
-                f.write("    X_train=X_train,\n")
-                f.write("    y_train=y_train,\n")
-                f.write("    model=xg_classifier,\n")
-                f.write("    model_label='xgboost',\n")
-                f.write("    save_prefix=save_name,\n")
-                f.write("    steps=steps,\n")
-                f.write("    scorer=rocauc,\n")
-                f.write("    no_folds=no_inner_folds\n")
-                f.write(")\n")
-                counter += 1
+            # Record the shuffle, outer fold and XGBoost
+            # hyperparameters used for this run.
+            run_parameter_string = (
+                f"{shuffle} "
+                f"{outer_fold} "
+                f"{n_estimators} "
+                f"{max_depth} "
+                f"{learning_rate} "
+                f"{subsample} "
+                f"{colsample_bytree} "
+                f"{gamma} "
+                f"{scale_pos_weight} "
+                f"{min_child_weight} "
+                "\n"
+            )
 
+            with open(run_key_path, "a") as f:
+                f.write(f"{run_id} {run_parameter_string}")
 
 
+            # ------------------------------------------------
+            # CREATE PYTHON RUN FILE
+            # ------------------------------------------------
 
+            # Construct the full path for this generated run script.
+            run_script_path = os.path.join(
+                code_dir,
+                f'shuffle_{shuffle:03d}',
+                run_file_prefix + f"{run_index:05d}.py"
+            )
 
+            # Generate the complete Python script for this
+            # shuffle, outer fold and parameter combination.
+            #
+            # Generator-level values such as shuffle, outer_fold
+            # and the model hyperparameters are inserted here.
+            run_script = f'''# ============================================================
+# IMPORTS
+# ============================================================
 
+import os
+import sys
+import pandas as pd
+import numpy as np
+
+from xgboost import XGBClassifier
+
+# Make tile_model_fitting importable from wherever this script runs.
+sys.path.insert(0, {module_dir!r})
+
+import tile_model_fitting as tmf
+
+
+# ============================================================
+# PATHS
+# ============================================================
 
+
+
+model_output_dir = (
+    'Y:/processed_data/feature_engineering/clinical/prostate/'
+    'chiip_cohort/slide_20X/feature_analysis/tile_level/'
+    'recur_vs_nonrecur_xgboost/'
+    'shuffle_{shuffle:03d}/'
+)
 
+# Create the model output directory before RFECV saves its results.
+os.makedirs(model_output_dir, exist_ok=True)
 
+
 
+# Directory containing the tile-level feature data.
+feature_data_dir = (
+    "Y:/processed_data/feature_engineering/clinical/prostate/"
+    "chiip_cohort/slide_20X/feature_analysis/"
+)
 
-
-
-
-
-
-
-
-
-
+
+
+# ============================================================
+# PARAMETERS
+# ============================================================
+
+# RFECV feature-selection settings.
+rfecv_steps = 10
+
+# Minimum tissue and tumour proportions required for tile selection.
+min_tumour_proportion = 0.7
+min_tissue_proportion = 0.7
+
+
+# ============================================================
+# LOAD AND FILTER FEATURE DATA
+# ============================================================
+
+# Load the feature dataset containing the Gleason 7 tiles.
+feature_data_path = (
+    feature_data_dir
+    + 'normalised_recur_feature_df.csv'
+)
+
+feature_df = pd.read_csv(
+    feature_data_path,
+    low_memory=False
+)
+
+# Retain tiles meeting the minimum tissue and tumour thresholds.
+feature_df = feature_df[
+    feature_df['tissue_proportion'] >= min_tissue_proportion
+]
+
+feature_df = feature_df[
+    feature_df['tumour_proportion'] >= min_tumour_proportion
+]
+
+# Restrict the analysis to the two original Gleason 7 categories.
+feature_df = feature_df[
+    (feature_df['gleason'] == 1)
+    | (feature_df['gleason'] == 2)
+]
+
+feature_df = feature_df.reset_index(drop=True)
+
+print(feature_df.head())
+
+
+# ============================================================
+# CREATE CLINICAL SCORE
+# ============================================================
+
+# Assign a score to each combination of original Gleason category
+# and recurrence status.
+#
+# The ordering of the conditions determines the score:
+#   0: Gleason 1, recurrence case
+#   1: Gleason 2, recurrence case
+#   2: Gleason 1, control
+#   3: Gleason 2, control
+#
+# This score is used to order patients when constructing
+# the patient-level stratification data.
+clinical_score_conditions = [
+    (feature_df['gleason'] == 1) & (feature_df['case'] == 1.0),
+    (feature_df['gleason'] == 2) & (feature_df['case'] == 1.0),
+    (feature_df['gleason'] == 1) & (feature_df['case'] == 0.0),
+    (feature_df['gleason'] == 2) & (feature_df['case'] == 0.0)
+]
+
+clinical_score_values = range(0, 4)
+
+feature_df['clinical_score'] = np.select(
+    clinical_score_conditions,
+    clinical_score_values
+)
+
+
+# ============================================================
+# CREATE PATIENT-LEVEL STRATIFICATION DATA
+# ============================================================
+
+# Identify the patients represented in the filtered feature data.
+patient_ids = feature_df['patient_id'].unique()
+
+patient_stratification_records = []
+
+# Create one record per patient, containing their Gleason category,
+# recurrence status, clinical score and total number of tiles.
+# These records are used to construct the outer cross-validation folds.
+for patient_id in patient_ids:
+
+    patient_tiles_df = feature_df[
+        feature_df['patient_id'] == patient_id
+    ]
+
+    gleason = patient_tiles_df['gleason'].unique()[0]
+    case = patient_tiles_df['case'].unique()[0]
+    clinical_score = patient_tiles_df['clinical_score'].unique()[0]
+    n_tiles = len(patient_tiles_df)
+
+    patient_stratification_records.append({{
+        'patient_id': patient_id,
+        'gleason': gleason,
+        'case': case,
+        'clinical_score': clinical_score,
+        'total_tiles': n_tiles
+    }})
+
+patient_stratification_df = pd.DataFrame(
+    patient_stratification_records
+)
+
+# Order patients by clinical score and then by descending
+# tile count. Retain the original reset_index() behaviour.
+patient_stratification_df = (
+    patient_stratification_df
+    .sort_values(
+        by=['clinical_score', 'total_tiles'],
+        ascending=[True, False]
+    )
+    .copy()
+    .reset_index()
+)
+
+
+# ============================================================
+# OUTER FOLD
+# ============================================================
+
+# Identify the predefined outer-fold assignment file for this
+# shuffle iteration.
+folds_csv_path = os.path.join(
+    tmf.FOLDS_DIR,
+    '{shuffle_fold_filename}.csv'
+)
+
+# Assign patients and their associated tiles to the predefined
+# outer cross-validation folds.
+# Only the array assigning each tile to an outer fold is needed.
+_, _, outer_fold_assignments = tmf.patient_tile_stratifier(
+    patient_stratification_df,
+    feature_df,
+    folds_csv_path
+)
+
+
+# ============================================================
+# CREATE OUTER-FOLD TRAINING DATA
+# ============================================================
+
+# Select the training data for the current outer fold.
+# All tiles assigned to the current outer fold are excluded,
+# leaving that fold available for outer-fold testing.
+training_tiles_df = feature_df[
+    outer_fold_assignments != {outer_fold}
+]
+
+training_tiles_df = training_tiles_df.reset_index(drop=True)
+
+
+# ============================================================
+# CREATE INNER-FOLD PATIENT STRATIFICATION DATA
+# ============================================================
+
+# Recalculate the patient-level summaries using only the
+# current outer-fold training data.
+#
+# This ensures that the inner-fold stratification data do not
+# include patients belonging to the outer-fold test set.
+training_patient_ids = training_tiles_df['patient_id'].unique()
+
+training_patient_stratification_records = []
+
+for patient_id in training_patient_ids:
+
+    patient_tiles_df = training_tiles_df[
+        training_tiles_df['patient_id'] == patient_id
+    ]
+
+    gleason = patient_tiles_df['gleason'].unique()[0]
+    case = patient_tiles_df['case'].unique()[0]
+    clinical_score = patient_tiles_df['clinical_score'].unique()[0]
+
+    # Retain the original calculation using the full filtered
+    # feature dataframe rather than the outer-fold training data.
+    n_tiles = len(
+        feature_df[feature_df['patient_id'] == patient_id].case
+    )
+
+    training_patient_stratification_records.append({{
+        'patient_id': patient_id,
+        'gleason': gleason,
+        'case': case,
+        'clinical_score': clinical_score,
+        'total_tiles': n_tiles
+    }})
+
+training_patient_stratification_df = pd.DataFrame(
+    training_patient_stratification_records
+)
+
+# Apply the same ordering used for the outer-fold
+# patient stratification data.
+training_patient_stratification_df = (
+    training_patient_stratification_df
+    .sort_values(
+        by=['clinical_score', 'total_tiles'],
+        ascending=[True, False]
+    )
+    .copy()
+    .reset_index()
+)
+
+
+# ============================================================
+# INNER FOLD
+# ============================================================
+
+# Specify the inner-fold definition file associated with this
+# outer fold. RFECV uses this file for feature selection within
+# the outer-fold training data.
+folds_csv_path = os.path.join(
+    tmf.FOLDS_DIR,
+    'inner_folds_{outer_fold}_data.csv'
+)
+
+
+# ============================================================
+# PREPARE TRAINING DATA
+# ============================================================
+
+# Separate the model features (X_train) from the target variable
+# (y_train).
+#
+# Remove identifiers, spatial information and other variables
+# that should not be used as model predictors.
+X_train = training_tiles_df.drop(
+    [
+        'patient_id',
+        'slide_id',
+        'area',
+        'decision',
+        'case',
+        'scene',
+        'tile',
+        'quadrant',
+        'clinical_score',
+        'tissue_proportion',
+        'tumour_proportion'
+    ],
+    axis=1
+).copy()
+
+# Binary target:
+#   1 = recurrence case
+#   0 = control
+y_train = training_tiles_df['case']
+
+
+# ============================================================
+# XGBOOST MODEL
+# ============================================================
+
+# Configure XGBoost using the parameter combination
+# selected by the generator for this run.
+xg_classifier = XGBClassifier(
+    objective='binary:logistic',
+    eval_metric='logloss',
+    use_label_encoder=False,
+    n_jobs=-1,
+    random_state=8,
+    n_estimators={n_estimators},
+    max_depth={max_depth},
+    learning_rate={learning_rate},
+    subsample={subsample},
+    colsample_bytree={colsample_bytree},
+    gamma={gamma},
+    scale_pos_weight={scale_pos_weight},
+    min_child_weight={min_child_weight}
+)
+
+
+# ============================================================
+# SCORING
+# ============================================================
+
+# Use ROC AUC as the scoring metric for RFECV.
+# The built-in 'roc_auc' scorer uses the model's continuous
+# prediction scores rather than class predictions.
+roc_auc_scorer = 'roc_auc'
+
+
+# ============================================================
+# OUTPUT FILE NAME
+# ============================================================
+
+# Include the shuffle index, outer fold,
+# and run index in the output prefix.
+#
+# This makes the results identifiable by the specific
+# shuffle/fold/parameter combination.
+
+output_prefix = (
+    'recur_vs_nonrecur_xgboost_'
+    + 'shuffle_'
+    + str({shuffle})
+    + '_outer_fold_test_'
+    + str({outer_fold}).zfill(5)
+    + '_run_'
+    + str({run_index}).zfill(5)
+    + '_'
+)
+
+
+print(X_train)
+
+
+# ============================================================
+# RFECV
+# ============================================================
+
+# Run recursive feature elimination with cross-validation.
+#
+# RFECV receives:
+#   - the outer-fold training tiles;
+#   - the corresponding patient-level stratification dataframe;
+#   - the inner-fold definition file;
+#   - the training features and recurrence target;
+#   - the configured XGBoost model;
+#   - the ROC AUC scoring function.
+#
+# Results are saved using the output directory and prefix above.
+tmf.rfecv(
+    output_dir=model_output_dir,
+    df_train=training_tiles_df,
+    df_strat=training_patient_stratification_df,
+    folds_csv_file=folds_csv_path,
+    X_train=X_train,
+    y_train=y_train,
+    model=xg_classifier,
+    save_prefix=output_prefix,
+    steps=rfecv_steps,
+    scorer=roc_auc_scorer
+)
+'''
+
+            # Create the directory for this shuffle's generated run scripts.
+            os.makedirs(os.path.dirname(run_script_path), exist_ok=True)
+
+            # Write the generated Python script to disk.
+            with open(run_script_path, "w") as f:
+                f.write(run_script)
+
+            # Move to the next parameter combination.
+            run_index += 1
