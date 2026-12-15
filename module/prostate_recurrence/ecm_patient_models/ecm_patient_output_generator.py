@@ -1,179 +1,100 @@
-import os
+"""
+Run the stages of the ECM patient-level pipeline.
+
+Usage:
+    python ecm_patient_output_generator.py scripts
+        Write the logistic run key and run scripts for every shuffle.
+        Then run the generated scripts (e.g. as cluster jobs).
+
+    python ecm_patient_output_generator.py collate
+        Combine the inner-CV results of every shuffle (needs all
+        generated scripts to have finished).
+
+    python ecm_patient_output_generator.py evaluate
+        Select models using inner CV only, evaluate them on the outer
+        test folds, and write the inner-test predictions of each
+        fold's final model.
+
+Requires the tile-level recurrence models (recur_vs_nonrecur_<model>)
+to have been run for the same shuffles.
+"""
+
+import sys
+
 import numpy as np
 
-import outer_and_inner_fold_performance_generator as pg
-
-
-main_path="/nemo/project/proj-sahai-tme-ml/working/codebase/local/module/prostate_recurrence/model_evaluation/recurrence_status_tile/rfe_runs/gleason_7_quad_1000_v8a_patient_level_logistic_plus_tile_threshold_f1score_removed_xgboost_outer_fold_"+str(bootstrap)+"/"
-patient_output_dir = '/nemo/project/proj-sahai-tme-ml/working/processed_data/feature_engineering/clinical/prostate/chiip_cohort/slide_20X/feature_analysis_v3/rfe_runs/gleason_7_quad_1000_v8a_patient_level_logistic_plus_tile_threshold_f1score_removed_xgboost_outer_fold_'+str(bootstrap)+'/'                                                                                                                                     
-
-                                                                                                                                  
-
+import ecm_patient_model_fitting as ecm
 
 
 # ============================================================
 # SETTINGS
 # ============================================================
 
+tile_model_type = 'xgboost'
+
+shuffles = range(20, 50)
 n_outer_folds = 5
+
 subfile_name = 'f1_score_increment_20'
 f1_score_thresholds = np.linspace(0.9, 0.1, 5)
 
 
 # ============================================================
-# GENERATE FOR EACH BOOTSTRAP
+# STAGES
 # ============================================================
 
-for bootstrap in range(20, 50):
+stages = ('scripts', 'collate', 'evaluate')
+
+if len(sys.argv) != 2 or sys.argv[1] not in stages:
+    sys.exit(__doc__)
+
+stage = sys.argv[1]
+
+for shuffle in shuffles:
 
     print(f'\n{"=" * 60}')
-    print(f'BOOTSTRAP {bootstrap}')
+    print(f'SHUFFLE {shuffle}')
     print(f'{"=" * 60}\n')
 
+    if stage == 'scripts':
 
-    # ========================================================
-    # PATHS
-    # ========================================================
-
-    run_name = (
-        'gleason_7_quad_1000_v8a_patient_level_logistic_plus_tile_'
-        'threshold_f1score_removed_xgboost_outer_fold_'
-        f'{bootstrap}'
-    )
-
-    main_path = (
-        '/nemo/project/proj-sahai-tme-ml/working/codebase/local/module/'
-        'prostate_recurrence/model_evaluation/recurrence_status_tile/'
-        'rfe_runs/'
-        f'{run_name}/'
-    )
-
-    patient_output_dir = (
-        '/nemo/project/proj-sahai-tme-ml/working/processed_data/'
-        'feature_engineering/clinical/prostate/chiip_cohort/slide_20X/'
-        'feature_analysis_v3/rfe_runs/'
-        f'{run_name}/'
-    )
-
-    keyfilename = os.path.join(
-        main_path,
-        f'{run_name}_fold_runkey.txt'
-    )
-
-
-    # ========================================================
-    # GENERATE LOGISTIC MODEL SCRIPTS
-    # ========================================================
-
-    penalties = ['l1', 'l2', 'elasticnet']
-    Cs = [10**x for x in range(-4, 5)]
-    l1_ratios = [0.0, 0.25, 0.5, 0.75, 1.0]
-
-
-
-
-    for outer_fold in range(n_outer_folds):
-
-        counter = 0
-
-        file_input_name = (
-            'nested_cv_'
-            f'{run_name}_outer_fold_{outer_fold:05d}_v1_run_'
+        n_scripts = ecm.write_logistic_scripts(
+            shuffle,
+            tile_model_type=tile_model_type,
+            n_outer_folds=n_outer_folds
         )
 
-        fold_dir = os.path.join(
-            patient_output_dir,
-            f'fold_{outer_fold:05d}'
+        print(
+            f'Wrote {n_scripts} scripts to '
+            f'{ecm.ecm_code_dir(shuffle, tile_model_type)}'
         )
 
-        os.makedirs(fold_dir, exist_ok=True)
+    elif stage == 'collate':
 
-        for penalty in penalties:
-            for C in Cs:
-
-                valid_solvers = (
-                    ['saga']
-                    if penalty == 'elasticnet'
-                    else ['liblinear', 'saga']
-                )
-
-                for solver in valid_solvers:
-
-                    if penalty == 'elasticnet':
-                        for l1_ratio in l1_ratios:
-
-                            counter = write_logistic_analysis_script(
-                                keyfilename,
-                                outer_fold,
-                                run_number,
-                                penalty,
-                                C,
-                                solver,
-                                l1_ratio,
-                                main_path,
-                                file_input_name,
-                                patient_output_dir,
-                                bootstrap,
-                                fold_dir
-                            )
-
-                    else:
-
-                        counter = write_logistic_analysis_script(
-                            keyfilename,
-                            outer_fold,
-                            run_number,
-                            penalty,
-                            C,
-                            solver,
-                            None,
-                            main_path,
-                            file_input_name,
-                            patient_output_dir,
-                            bootstrap,
-                            fold_dir
-                        )
-
-
-
-
-    # ========================================================
-    # GENERATE OUTER-FOLD PERFORMANCE CSV
-    # ========================================================
-
-    python_code_dir = os.path.join(
-        main_path,
-        f'{run_name}_fold_runkey.txt'
-    )
-
-    pg.generate_f1_score_csv(bootstrap)
-
-
-    # ========================================================
-    # GENERATE INNER-FOLD PERFORMANCE
-    # ========================================================
-
-    for fold_n in range(n_outer_folds):
-
-        pg.generate_optimal_inner_model_predictions(
-            bootstrap,
-            fold_n=fold_n,
-            subfile_name=subfile_name,
-            f1_score_thresholds=f1_score_thresholds
+        ecm.generate_f1_score_csv(
+            shuffle,
+            tile_model_type=tile_model_type
         )
 
+    else:
 
+        for outer_fold in range(n_outer_folds):
 
+            # Inner-CV selection and outer-test performance; writes the
+            # inner-CV selected configurations used below.
+            ecm.run_ecm_patient_level_nested_cv(
+                shuffle,
+                outer_fold,
+                subfile_name,
+                f1_score_thresholds,
+                tile_model_type=tile_model_type
+            )
 
-    # ========================================================
-    # GENERATE FINAL OUTER-TEST PATIENT PROBABILITIES
-    # ========================================================
-    #generate better function names
-    for fold_n in range(n_outer_folds):
-
-        pg.run_ecm_patient_level_nested_cv(
-            bootstrap,
-            fold_n,
-            subfile_name,
-            f1_score_thresholds
-        )
+            # Inner-CV predictions of the final (inner-CV chosen) model.
+            ecm.generate_optimal_ecm_inner_model_predictions(
+                shuffle,
+                outer_fold,
+                subfile_name,
+                f1_score_thresholds,
+                tile_model_type=tile_model_type
+            )

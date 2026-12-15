@@ -559,12 +559,12 @@ print(X_train)
 # Results are saved using the output directory and prefix above.
 tmf.rfecv(
     output_dir=model_output_dir,
-    df_train=training_tiles_df,
+    df_train_tiles=training_tiles_df,
     df_strat=training_patient_stratification_df,
     folds_csv_file=folds_csv_path,
     X_train=X_train,
     y_train=y_train,
-    model=xg_classifier,
+    tile_model=xg_classifier,
     save_prefix=output_prefix,
     steps=rfecv_steps,
     scorer=roc_auc_scorer

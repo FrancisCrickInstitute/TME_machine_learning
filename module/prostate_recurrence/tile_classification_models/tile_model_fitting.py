@@ -40,16 +40,22 @@ CODE_PARENT_DIR = (
     'tile_level/'
 )
 
+# RFE ranking cut-off used when predicting from a selected model:
+# features with ranking_ <= MAX_RANK are kept (1 = the features
+# RFECV selected).
+MAX_RANK = 1
+
 #remove model_label,tumour_proportion
+
 
 def rfecv(
     output_dir,
-    df_train,
+    df_train_tiles,
     df_strat,
     folds_csv_file,
     X_train,
     y_train,
-    model,
+    tile_model,
     save_prefix='',
     steps=50,
     scorer='accuracy'
@@ -63,12 +69,13 @@ def rfecv(
 
     Parameters:
         output_dir: Directory in which to save the output files.
-        df_train: Training DataFrame containing the patient/tile information.
+        df_train_tiles: Training tile DataFrame containing the
+            patient/tile information.
         df_strat: DataFrame used to generate stratified patient-level folds.
         folds_csv_file: CSV file containing the predefined fold assignments.
         X_train: Training feature matrix.
         y_train: Training target labels.
-        model: Estimator used for recursive feature elimination.
+        tile_model: Estimator used for recursive feature elimination.
         save_prefix: Prefix added to the output filenames.
         steps: Number of features removed at each RFE iteration.
         scorer: Scoring metric used to evaluate model performance.
@@ -86,7 +93,7 @@ def rfecv(
 
     _, predefined_splits, _ = patient_tile_stratifier(
         df_strat,
-        df_train,
+        df_train_tiles,
         folds_csv_file
     )
 
@@ -99,7 +106,7 @@ def rfecv(
     # Retain a minimum of 10 features.
 
     search = RFECV(
-        estimator=model,
+        estimator=tile_model,
         step=steps,
         cv=predefined_splits,
         scoring=scorer,
@@ -162,24 +169,21 @@ def rfecv(
         print(f"  Test:  index={test_index}")
 
 
-
-
-
-
 def patient_tile_stratifier(
     df_strat,
-    df,
+    df_tiles,
     folds_csv_file
 ):
     """
-    Generate predefined patient-level cross-validation splits for tile-level data.
+    Generate predefined patient-level cross-validation splits for
+    tile-level data.
 
     Assigns each tile to the fold allocated to its corresponding patient,
     ensuring that tiles from the same patient remain in the same fold.
 
     Parameters:
         df_strat: Patient-level DataFrame containing patient IDs.
-        df: Tile-level DataFrame containing patient IDs for each tile.
+        df_tiles: Tile-level DataFrame containing patient IDs for each tile.
         folds_csv_file: CSV file containing the predefined fold assignments.
 
     Returns:
@@ -234,9 +238,9 @@ def patient_tile_stratifier(
     # Create a copy of the tile-level DataFrame and retrieve
     # the unique patient IDs.
 
-    df_tile_strat = df.copy()
+    df_tile_strat = df_tiles.copy()
 
-    patient_ids = df.patient_id.unique()
+    patient_ids = df_tiles.patient_id.unique()
 
     # Initialise an array to store the fold assignment for each tile.
     # Each tile will inherit the fold assigned to its corresponding patient.
@@ -277,7 +281,6 @@ def patient_tile_stratifier(
         predefined_splits,
         predefined_splits_array
     )
-
 
 
 def select_best_rfecv_model(
@@ -388,13 +391,10 @@ def select_best_rfecv_model(
     return best_run_id, rfe_model
 
 
-
-
-
 def select_rfe_features(
     X_train,
     X_test,
-    fold_model,
+    rfe_model,
     max_rank
 ):
     """
@@ -406,7 +406,7 @@ def select_rfe_features(
     Parameters:
         X_train: Training feature DataFrame.
         X_test: Test feature DataFrame.
-        fold_model: Fitted RFECV model containing feature rankings.
+        rfe_model: Fitted RFECV model containing feature rankings.
         max_rank: Maximum RFE ranking to retain.
 
     Returns:
@@ -422,7 +422,7 @@ def select_rfe_features(
     # to the specified maximum ranking.
 
     include_columns = X_train.columns[
-        fold_model.ranking_ <= max_rank
+        rfe_model.ranking_ <= max_rank
     ]
 
     # ============================================================
@@ -439,11 +439,8 @@ def select_rfe_features(
     return X_train_subset_df, X_test_subset_df
 
 
-
-
-
 def fit_and_predict(
-    model,
+    tile_model,
     X_train,
     y_train,
     X_test
@@ -453,7 +450,7 @@ def fit_and_predict(
     positive-class prediction probabilities for the test data.
 
     Parameters:
-        model: Classification estimator supporting predict_proba().
+        tile_model: Classification estimator supporting predict_proba().
         X_train: Training feature matrix.
         y_train: Training target labels.
         X_test: Test feature matrix.
@@ -468,7 +465,7 @@ def fit_and_predict(
 
     # Fit the supplied model using the training features and labels.
 
-    model.fit(X_train, y_train)
+    tile_model.fit(X_train, y_train)
 
     # ============================================================
     # GENERATE TEST PREDICTIONS
@@ -478,15 +475,13 @@ def fit_and_predict(
     # Extract the probabilities corresponding to the positive class
     # (class 1).
 
-    test_pred_proba = model.predict_proba(X_test)[:, 1]
+    test_pred_proba = tile_model.predict_proba(X_test)[:, 1]
 
     return test_pred_proba
 
 
-
-
 def calculate_and_save_shap(
-    model,
+    tile_model,
     X_test,
     shap_save_path
 ):
@@ -495,7 +490,7 @@ def calculate_and_save_shap(
     SHAP Explanation object as a pickle file.
 
     Parameters:
-        model: Fitted tree-based model to explain.
+        tile_model: Fitted tree-based model to explain.
         X_test: Test feature DataFrame used to calculate SHAP values.
         shap_save_path: Output path for the saved SHAP Explanation object.
 
@@ -510,7 +505,7 @@ def calculate_and_save_shap(
     # Initialise a TreeExplainer using the fitted model to calculate
     # SHAP values for the supplied test dataset.
 
-    explainer = shap.TreeExplainer(model)
+    explainer = shap.TreeExplainer(tile_model)
 
     # ============================================================
     # CALCULATE SHAP VALUES
@@ -546,8 +541,6 @@ def calculate_and_save_shap(
         pickle.dump(shap_explanation, f)
 
 
-
-
 # ================================================================
 # Run-key loading and model construction
 # ================================================================
@@ -578,7 +571,7 @@ XGB_PARAM_COLUMNS = [
 def load_run_key(
     run_key_path,
     model_type,
-    fold_n,
+    outer_fold,
     shuffle=None
 ):
     """
@@ -593,7 +586,7 @@ def load_run_key(
     Parameters:
         run_key_path: Path to the run-key text file.
         model_type: 'rf' or 'xgboost'.
-        fold_n: Outer fold whose runs are required.
+        outer_fold: Outer fold whose runs are required.
         shuffle: Shuffle index for recurrence run keys, which have
                  an extra shuffle column; None otherwise.
 
@@ -633,7 +626,7 @@ def load_run_key(
     # SELECT THIS FOLD (AND SHUFFLE)
     # ============================================================
 
-    keep = hyperparameters_df['fold'].astype(int) == fold_n
+    keep = hyperparameters_df['fold'].astype(int) == outer_fold
 
     if shuffle is not None:
         keep &= hyperparameters_df['shuffle'].astype(int) == shuffle
@@ -725,10 +718,196 @@ def build_model(
 
 
 # ================================================================
+# Recurrence data, patient-level folds and selected models
+# (shared with the patient-level models)
+# ================================================================
+
+# Columns that are not model predictors in the recurrence task.
+# 'gleason' is deliberately kept: it is a recurrence predictor.
+# Must match the list in the recurrence grid-script generators, as
+# the RFECV feature rankings refer to the remaining columns in order.
+
+RECURRENCE_EXCLUDE_COLUMNS = [
+    'patient_id',
+    'slide_id',
+    'area',
+    'decision',
+    'case',
+    'scene',
+    'tile',
+    'quadrant',
+    'clinical_score',
+    'tissue_proportion',
+    'tumour_proportion'
+]
+
+
+def load_recurrence_tiles(
+    tissue_proportion=0.7,
+    tumour_proportion=0.7
+):
+    """
+    Load the recurrence tile data, filtered and scored exactly as in
+    the recurrence grid-script generators.
+
+    Keeps tiles meeting the tissue and tumour thresholds from the two
+    Gleason 7 categories (gleason 1 or 2) and adds clinical_score:
+        0: Gleason 1, recurrence     1: Gleason 2, recurrence
+        2: Gleason 1, control        3: Gleason 2, control
+
+    Returns:
+        df_tiles: Tile-level DataFrame with a fresh RangeIndex.
+    """
+
+    df_tiles = pd.read_csv(
+        FEATURE_DIR + 'normalised_recur_feature_df.csv',
+        low_memory=False
+    )
+
+    df_tiles = df_tiles[
+        (df_tiles['tissue_proportion'] >= tissue_proportion)
+        & (df_tiles['tumour_proportion'] >= tumour_proportion)
+        & df_tiles['gleason'].isin([1, 2])
+    ].reset_index(
+        drop=True
+    )
+
+    conditions = [
+        (df_tiles['gleason'] == 1) & (df_tiles['case'] == 1.0),
+        (df_tiles['gleason'] == 2) & (df_tiles['case'] == 1.0),
+        (df_tiles['gleason'] == 1) & (df_tiles['case'] == 0.0),
+        (df_tiles['gleason'] == 2) & (df_tiles['case'] == 0.0)
+    ]
+
+    df_tiles['clinical_score'] = np.select(
+        conditions,
+        range(0, 4)
+    )
+
+    return df_tiles
+
+
+def create_patient_dataframe(df_tiles):
+    """
+    Create one row per patient with Gleason category, case status,
+    clinical score and tile count.
+
+    Patients appear in order of first appearance in df_tiles, the
+    same order as looping over df_tiles['patient_id'].unique(), so
+    the fold assignments match those used by the tile-level models.
+    """
+
+    return (
+        df_tiles
+        .groupby('patient_id', as_index=False, sort=False)
+        .agg(
+            gleason=('gleason', 'first'),
+            case=('case', 'first'),
+            clinical_score=('clinical_score', 'first'),
+            total_tiles=('case', 'size')
+        )
+    )
+
+
+def assign_tile_folds(
+    df_tiles,
+    folds_csv_file
+):
+    """
+    Assign every tile to the predefined fold of its patient.
+
+    Patients are ordered by clinical score and then by descending
+    tile count before the fold list in folds_csv_file is applied,
+    as in the grid-script generators.
+
+    Parameters:
+        df_tiles: Tile-level DataFrame with a RangeIndex (e.g. after
+                  reset_index(drop=True)).
+        folds_csv_file: Fold-assignment CSV in FOLDS_DIR.
+
+    Returns:
+        fold_assignments: Array giving the fold of each tile.
+    """
+
+    stratification_df = (
+        create_patient_dataframe(df_tiles)
+        .sort_values(
+            by=['clinical_score', 'total_tiles'],
+            ascending=[True, False]
+        )
+        .copy()
+        .reset_index()
+    )
+
+    _, _, fold_assignments = patient_tile_stratifier(
+        stratification_df,
+        df_tiles,
+        folds_csv_file
+    )
+
+    return fold_assignments
+
+
+def load_best_recurrence_model(
+    shuffle,
+    outer_fold,
+    model_type
+):
+    """
+    Select the best recurrence RFECV run for one shuffle and outer
+    fold, using the mean inner-CV scores, and build its classifier.
+
+    Parameters:
+        shuffle: Shuffle index (folds_random_NNN.csv).
+        outer_fold: Outer fold.
+        model_type: 'rf' or 'xgboost'.
+
+    Returns:
+        run_id: Selected run index.
+        rfe_model: Fitted RFECV object (use its ranking_).
+        tile_model: Unfitted classifier with the run's hyperparameters.
+    """
+
+    task_name = 'recur_vs_nonrecur_' + model_type
+
+    hyperparameters_df = load_run_key(
+        os.path.join(
+            CODE_PARENT_DIR + task_name + '/',
+            task_name + '.txt'
+        ),
+        model_type,
+        outer_fold,
+        shuffle=shuffle
+    )
+
+    csv_pattern = os.path.join(
+        FEATURE_DIR + 'tile_level/' + task_name + '/',
+        f'shuffle_{shuffle:03d}',
+        task_name + '_shuffle_'
+        + str(shuffle)
+        + '_outer_fold_test_'
+        + str(outer_fold).zfill(5)
+        + '_run_*_tile_mean_test_scores.csv'
+    )
+
+    run_id, rfe_model = select_best_rfecv_model(
+        glob(csv_pattern),
+        set(hyperparameters_df.index)
+    )
+
+    tile_model = build_model(
+        model_type,
+        hyperparameters_df.loc[run_id]
+    )
+
+    return run_id, rfe_model, tile_model
+
+
+# ================================================================
 # Normal vs tumour
 # ================================================================
 
-def generate_tumour_tile_probabilities(fold_n, model_type):
+def generate_tumour_tile_probabilities(outer_fold, model_type):
 
     # ============================================================
     # PATHS AND SETTINGS
@@ -747,7 +926,6 @@ def generate_tumour_tile_probabilities(fold_n, model_type):
     tissue_proportion = 0.7
     lower_tumour_proportion = 0.1
     upper_tumour_proportion = 0.9
-    max_rank = 1
 
     task_name = 'gleason_7_10_vs_90_tumour_' + model_type
 
@@ -763,13 +941,13 @@ def generate_tumour_tile_probabilities(fold_n, model_type):
     hyperparameters_df = load_run_key(
         os.path.join(code_dir, task_name + '_runkey.txt'),
         model_type,
-        fold_n
+        outer_fold
     )
 
     csv_pattern = os.path.join(
         output_dir,
         'normal_vs_tumour_' + model_type + '_outer_fold_test_'
-        + str(fold_n).zfill(5)
+        + str(outer_fold).zfill(5)
         + '_run_*_tile_mean_test_scores.csv'
     )
 
@@ -778,7 +956,7 @@ def generate_tumour_tile_probabilities(fold_n, model_type):
         set(hyperparameters_df.index)
     )
 
-    model = build_model(
+    tile_model = build_model(
         model_type,
         hyperparameters_df.loc[run_id]
     )
@@ -803,54 +981,54 @@ def generate_tumour_tile_probabilities(fold_n, model_type):
     # LOAD AND PREPARE DATA
     # ============================================================
 
-    df = pd.read_csv(
+    df_tiles = pd.read_csv(
         data_path,
         low_memory=False
     )
 
-    df = df[
-        df['tissue_proportion'] >= tissue_proportion
+    df_tiles = df_tiles[
+        df_tiles['tissue_proportion'] >= tissue_proportion
     ]
 
-    df = df[
-        (df['tumour_proportion'] >= upper_tumour_proportion)
-        | (df['tumour_proportion'] <= lower_tumour_proportion)
+    df_tiles = df_tiles[
+        (df_tiles['tumour_proportion'] >= upper_tumour_proportion)
+        | (df_tiles['tumour_proportion'] <= lower_tumour_proportion)
     ]
 
-    df = df[
-        (df['gleason'] == 1)
-        | (df['gleason'] == 2)
+    df_tiles = df_tiles[
+        (df_tiles['gleason'] == 1)
+        | (df_tiles['gleason'] == 2)
     ]
 
-    df = df.reset_index(
+    df_tiles = df_tiles.reset_index(
         drop=True
     )
 
-    print(df.head())
+    print(df_tiles.head())
 
     patient_ids = list(
-        df.patient_id.unique()
+        df_tiles.patient_id.unique()
     )
 
     conditions = [
-        (df['gleason'] == 1) & (df['case'] == 1.0),
-        (df['gleason'] == 2) & (df['case'] == 1.0),
-        (df['gleason'] == 1) & (df['case'] == 0.0),
-        (df['gleason'] == 2) & (df['case'] == 0.0)
+        (df_tiles['gleason'] == 1) & (df_tiles['case'] == 1.0),
+        (df_tiles['gleason'] == 2) & (df_tiles['case'] == 1.0),
+        (df_tiles['gleason'] == 1) & (df_tiles['case'] == 0.0),
+        (df_tiles['gleason'] == 2) & (df_tiles['case'] == 0.0)
     ]
 
-    df['clinical_score'] = np.select(
+    df_tiles['clinical_score'] = np.select(
         conditions,
         range(0, 4)
     )
 
-    df.loc[
-        df['tumour_proportion'] <= lower_tumour_proportion,
+    df_tiles.loc[
+        df_tiles['tumour_proportion'] <= lower_tumour_proportion,
         'tumour_proportion'
     ] = 0
 
-    df.loc[
-        df['tumour_proportion'] >= upper_tumour_proportion,
+    df_tiles.loc[
+        df_tiles['tumour_proportion'] >= upper_tumour_proportion,
         'tumour_proportion'
     ] = 1
 
@@ -862,27 +1040,27 @@ def generate_tumour_tile_probabilities(fold_n, model_type):
     for patient_id in patient_ids:
 
         gleasons.append(
-            df[
-                df.patient_id == patient_id
+            df_tiles[
+                df_tiles.patient_id == patient_id
             ].gleason.unique()[0]
         )
 
         cases.append(
-            df[
-                df.patient_id == patient_id
+            df_tiles[
+                df_tiles.patient_id == patient_id
             ].case.unique()[0]
         )
 
         clinical_scores.append(
-            df[
-                df.patient_id == patient_id
+            df_tiles[
+                df_tiles.patient_id == patient_id
             ].clinical_score.unique()[0]
         )
 
         total_tiles.append(
             len(
-                df[
-                    df.patient_id == patient_id
+                df_tiles[
+                    df_tiles.patient_id == patient_id
                 ].case
             )
         )
@@ -923,7 +1101,7 @@ def generate_tumour_tile_probabilities(fold_n, model_type):
 
     _, _, fold_assignments = patient_tile_stratifier(
         stratification_df,
-        df,
+        df_tiles,
         folds_csv_file
     )
 
@@ -932,13 +1110,13 @@ def generate_tumour_tile_probabilities(fold_n, model_type):
     # TRAIN/TEST SPLIT
     # ============================================================
 
-    df_train = df[
-        fold_assignments != fold_n
+    df_train_tiles = df_tiles[
+        fold_assignments != outer_fold
     ].reset_index(
         drop=True
     )
 
-    X_train = df_train.drop(
+    X_train = df_train_tiles.drop(
         [
             'patient_id',
             'slide_id',
@@ -956,17 +1134,17 @@ def generate_tumour_tile_probabilities(fold_n, model_type):
         axis=1
     ).copy()
 
-    y_train = df_train[
+    y_train = df_train_tiles[
         'tumour_proportion'
     ]
 
-    df_test = df[
-        fold_assignments == fold_n
+    df_test_tiles = df_tiles[
+        fold_assignments == outer_fold
     ].reset_index(
         drop=True
     )
 
-    X_test = df_test.drop(
+    X_test = df_test_tiles.drop(
         [
             'patient_id',
             'slide_id',
@@ -984,7 +1162,7 @@ def generate_tumour_tile_probabilities(fold_n, model_type):
         axis=1
     ).copy()
 
-    y_test = df_test[
+    y_test = df_test_tiles[
         'tumour_proportion'
     ]
 
@@ -997,7 +1175,7 @@ def generate_tumour_tile_probabilities(fold_n, model_type):
         X_train,
         X_test,
         rfe_model,
-        max_rank
+        MAX_RANK
     )
 
 
@@ -1005,8 +1183,8 @@ def generate_tumour_tile_probabilities(fold_n, model_type):
     # FIT MODEL AND PREDICT
     # ============================================================
 
-    test_probabilities = fit_and_predict(
-        model,
+    test_pred_proba = fit_and_predict(
+        tile_model,
         X_train_rfe,
         y_train,
         X_test_rfe
@@ -1017,7 +1195,7 @@ def generate_tumour_tile_probabilities(fold_n, model_type):
     # SAVE TILE-LEVEL PREDICTIONS
     # ============================================================
 
-    tumour_probabilities_df = df_test[
+    tumour_probabilities_df = df_test_tiles[
         [
             'patient_id',
             'slide_id',
@@ -1035,11 +1213,11 @@ def generate_tumour_tile_probabilities(fold_n, model_type):
     tumour_probabilities_df.loc[
         :,
         'tumour_probability'
-    ] = test_probabilities
+    ] = test_pred_proba
 
     output_filename = (
         'outer_fold_'
-        + str(fold_n).zfill(5)
+        + str(outer_fold).zfill(5)
         + '_tile_level_tumour_probabilities.csv'
     )
 
@@ -1061,7 +1239,7 @@ def generate_tumour_tile_probabilities(fold_n, model_type):
 
     test_roc_auc = roc_auc_score(
         y_test,
-        test_probabilities
+        test_pred_proba
     )
 
     print('roc_auc:')
@@ -1076,22 +1254,21 @@ def generate_tumour_tile_probabilities(fold_n, model_type):
 
     shap_save_path = os.path.join(
         outer_fold_output_dir,
-        f"outer_fold_{str(fold_n).zfill(5)}_shap_output.pkl"
+        f"outer_fold_{str(outer_fold).zfill(5)}_shap_output.pkl"
     )
 
     calculate_and_save_shap(
-        model,
+        tile_model,
         X_test_rfe,
         shap_save_path
     )
-
 
 
 # ================================================================
 # Gleason 3 vs 4
 # ================================================================
 
-def generate_gleason_tile_probabilities(fold_n, model_type):
+def generate_gleason_tile_probabilities(outer_fold, model_type):
 
     # ============================================================
     # PATHS AND SETTINGS
@@ -1114,7 +1291,6 @@ def generate_gleason_tile_probabilities(fold_n, model_type):
 
     tumour_proportion = 0.7
     tissue_proportion = 0.7
-    max_rank = 1
 
     task_name = 'gleason_3_vs_4_' + model_type
 
@@ -1130,13 +1306,13 @@ def generate_gleason_tile_probabilities(fold_n, model_type):
     hyperparameters_df = load_run_key(
         os.path.join(code_dir, task_name + '_runkey.txt'),
         model_type,
-        fold_n
+        outer_fold
     )
 
     csv_pattern = os.path.join(
         output_dir,
         task_name + '_outer_fold_test_'
-        + str(fold_n).zfill(5)
+        + str(outer_fold).zfill(5)
         + '_run_*_tile_mean_test_scores.csv'
     )
 
@@ -1151,7 +1327,7 @@ def generate_gleason_tile_probabilities(fold_n, model_type):
         else {}
     )
 
-    model = build_model(
+    tile_model = build_model(
         model_type,
         hyperparameters_df.loc[run_id],
         **extra_params
@@ -1173,37 +1349,37 @@ def generate_gleason_tile_probabilities(fold_n, model_type):
     # LOAD AND PREPARE DATA
     # ============================================================
 
-    feature_df = pd.read_csv(
+    df_tiles = pd.read_csv(
         data_path,
         low_memory=False
     )
 
-    feature_df = feature_df.reset_index(
+    df_tiles = df_tiles.reset_index(
         drop=True
     )
 
     conditions = [
-        (feature_df['gleason'] == 0) & (feature_df['case'] == 1.0),
-        (feature_df['gleason'] == 1) & (feature_df['case'] == 1.0),
-        (feature_df['gleason'] == 2) & (feature_df['case'] == 1.0),
-        (feature_df['gleason'] == 3) & (feature_df['case'] == 1.0),
-        (feature_df['gleason'] == 0) & (feature_df['case'] == 0.0),
-        (feature_df['gleason'] == 1) & (feature_df['case'] == 0.0),
-        (feature_df['gleason'] == 2) & (feature_df['case'] == 0.0),
-        (feature_df['gleason'] == 3) & (feature_df['case'] == 0.0)
+        (df_tiles['gleason'] == 0) & (df_tiles['case'] == 1.0),
+        (df_tiles['gleason'] == 1) & (df_tiles['case'] == 1.0),
+        (df_tiles['gleason'] == 2) & (df_tiles['case'] == 1.0),
+        (df_tiles['gleason'] == 3) & (df_tiles['case'] == 1.0),
+        (df_tiles['gleason'] == 0) & (df_tiles['case'] == 0.0),
+        (df_tiles['gleason'] == 1) & (df_tiles['case'] == 0.0),
+        (df_tiles['gleason'] == 2) & (df_tiles['case'] == 0.0),
+        (df_tiles['gleason'] == 3) & (df_tiles['case'] == 0.0)
     ]
 
-    feature_df['clinical_score'] = np.select(
+    df_tiles['clinical_score'] = np.select(
         conditions,
         range(0, 8)
     )
 
-    gleason_6_8_df = feature_df[
-        (feature_df['tissue_proportion'] > tissue_proportion)
-        & (feature_df['tumour_proportion'] > tumour_proportion)
+    gleason_6_8_df = df_tiles[
+        (df_tiles['tissue_proportion'] > tissue_proportion)
+        & (df_tiles['tumour_proportion'] > tumour_proportion)
         & (
-            (feature_df['gleason'] == 0)
-            | (feature_df['gleason'] == 3)
+            (df_tiles['gleason'] == 0)
+            | (df_tiles['gleason'] == 3)
         )
     ].copy()
 
@@ -1215,12 +1391,12 @@ def generate_gleason_tile_probabilities(fold_n, model_type):
         gleason_6_8_df['gleason'] == 0
     ).astype(int)
 
-    gleason_7_df = feature_df[
-        (feature_df['tissue_proportion'] > tissue_proportion)
-        & (feature_df['tumour_proportion'] > tumour_proportion)
+    gleason_7_df = df_tiles[
+        (df_tiles['tissue_proportion'] > tissue_proportion)
+        & (df_tiles['tumour_proportion'] > tumour_proportion)
         & (
-            (feature_df['gleason'] == 1)
-            | (feature_df['gleason'] == 2)
+            (df_tiles['gleason'] == 1)
+            | (df_tiles['gleason'] == 2)
         )
     ].copy()
 
@@ -1408,11 +1584,11 @@ def generate_gleason_tile_probabilities(fold_n, model_type):
     # TRAIN/TEST SPLIT
     # ============================================================
 
-    df_train = gleason_df[
-        fold_assignments != fold_n
+    df_train_tiles = gleason_df[
+        fold_assignments != outer_fold
     ].reset_index(drop=True)
 
-    X_train = df_train.drop(
+    X_train = df_train_tiles.drop(
         [
             'patient_id',
             'slide_id',
@@ -1429,13 +1605,13 @@ def generate_gleason_tile_probabilities(fold_n, model_type):
         axis=1
     ).copy()
 
-    y_train = df_train['gleason_4']
+    y_train = df_train_tiles['gleason_4']
 
-    df_test = gleason_df[
-        fold_assignments == fold_n
+    df_test_tiles = gleason_df[
+        fold_assignments == outer_fold
     ].reset_index(drop=True)
 
-    X_test = df_test.drop(
+    X_test = df_test_tiles.drop(
         [
             'patient_id',
             'slide_id',
@@ -1452,7 +1628,7 @@ def generate_gleason_tile_probabilities(fold_n, model_type):
         axis=1
     ).copy()
 
-    y_test = df_test['gleason_4']
+    y_test = df_test_tiles['gleason_4']
 
 
     # ============================================================
@@ -1463,7 +1639,7 @@ def generate_gleason_tile_probabilities(fold_n, model_type):
         X_train,
         X_test,
         rfe_model,
-        max_rank
+        MAX_RANK
     )
 
     print('number of columns: ')
@@ -1474,8 +1650,8 @@ def generate_gleason_tile_probabilities(fold_n, model_type):
     # FIT MODEL AND PREDICT
     # ============================================================
 
-    test_probabilities = fit_and_predict(
-        model,
+    test_pred_proba = fit_and_predict(
+        tile_model,
         X_train_rfe,
         y_train,
         X_test_rfe
@@ -1486,7 +1662,7 @@ def generate_gleason_tile_probabilities(fold_n, model_type):
     # SAVE TILE-LEVEL PREDICTIONS
     # ============================================================
 
-    gleason_probabilities_df = df_test[
+    gleason_probabilities_df = df_test_tiles[
         [
             'patient_id',
             'slide_id',
@@ -1505,11 +1681,11 @@ def generate_gleason_tile_probabilities(fold_n, model_type):
     gleason_probabilities_df.loc[
         :,
         'gleason_4_probability'
-    ] = test_probabilities
+    ] = test_pred_proba
 
     output_filename = (
         'outer_fold_'
-        + str(fold_n).zfill(5)
+        + str(outer_fold).zfill(5)
         + '_tile_level_gleason_probabilities.csv'
     )
 
@@ -1529,7 +1705,7 @@ def generate_gleason_tile_probabilities(fold_n, model_type):
 
     test_roc_auc = roc_auc_score(
         y_test,
-        test_probabilities
+        test_pred_proba
     )
 
     print('roc_auc:')
@@ -1544,18 +1720,14 @@ def generate_gleason_tile_probabilities(fold_n, model_type):
 
     shap_save_path = os.path.join(
         outer_fold_output_dir,
-        f"outer_fold_{str(fold_n).zfill(5)}_shap_output.pkl"
+        f"outer_fold_{str(outer_fold).zfill(5)}_shap_output.pkl"
     )
 
     calculate_and_save_shap(
-        model,
+        tile_model,
         X_test_rfe,
         shap_save_path
     )
-
-
-
-
 
 
 # ================================================================
@@ -1563,7 +1735,7 @@ def generate_gleason_tile_probabilities(fold_n, model_type):
 # ================================================================
 
 
-def generate_recurrent_tile_probabilities(shuffle, fold_n, model_type):
+def generate_recurrent_tile_probabilities(shuffle, outer_fold, model_type):
 
     # ============================================================
     # PATHS AND SETTINGS
@@ -1574,55 +1746,19 @@ def generate_recurrent_tile_probabilities(shuffle, fold_n, model_type):
             "model_type must be either 'rf' or 'xgboost'"
         )
 
-    data_path = (
-        FEATURE_DIR
-        + 'normalised_recur_feature_df.csv'
-    )
-
-    tumour_proportion = 0.7
-    tissue_proportion = 0.7
-    max_rank = 1
-
     task_name = 'recur_vs_nonrecur_' + model_type
 
     output_dir = FEATURE_DIR + 'tile_level/' + task_name + '/'
-
-    model_results_dir = os.path.join(
-        output_dir,
-        f'shuffle_{shuffle:03d}'
-    )
-
-    code_dir = CODE_PARENT_DIR + task_name + '/'
 
 
     # ============================================================
     # SELECT BEST RFECV RUN AND BUILD MODEL
     # ============================================================
 
-    hyperparameters_df = load_run_key(
-        os.path.join(code_dir, task_name + '.txt'),
-        model_type,
-        fold_n,
-        shuffle=shuffle
-    )
-
-    csv_pattern = os.path.join(
-        model_results_dir,
-        task_name + '_shuffle_'
-        + str(shuffle)
-        + '_outer_fold_test_'
-        + str(fold_n).zfill(5)
-        + '_run_*_tile_mean_test_scores.csv'
-    )
-
-    run_id, rfe_model = select_best_rfecv_model(
-        glob(csv_pattern),
-        set(hyperparameters_df.index)
-    )
-
-    model = build_model(
-        model_type,
-        hyperparameters_df.loc[run_id]
+    _, rfe_model, tile_model = load_best_recurrence_model(
+        shuffle,
+        outer_fold,
+        model_type
     )
 
 
@@ -1646,114 +1782,19 @@ def generate_recurrent_tile_probabilities(shuffle, fold_n, model_type):
     # LOAD AND PREPARE DATA
     # ============================================================
 
-    feature_df = pd.read_csv(
-        data_path,
-        low_memory=False
-    )
-
-    feature_df = feature_df[
-        feature_df['tissue_proportion'] >= tissue_proportion
-    ]
-
-    feature_df = feature_df[
-        feature_df['tumour_proportion'] >= tumour_proportion
-    ]
-
-    feature_df = feature_df[
-        (feature_df['gleason'] == 1)
-        | (feature_df['gleason'] == 2)
-    ]
-
-    feature_df = feature_df.reset_index(
-        drop=True
-    )
-
-    conditions = [
-        (feature_df['gleason'] == 1) & (feature_df['case'] == 1.0),
-        (feature_df['gleason'] == 2) & (feature_df['case'] == 1.0),
-        (feature_df['gleason'] == 1) & (feature_df['case'] == 0.0),
-        (feature_df['gleason'] == 2) & (feature_df['case'] == 0.0)
-    ]
-
-    feature_df['clinical_score'] = np.select(
-        conditions,
-        range(0, 4)
-    )
-
-
-    # ============================================================
-    # PATIENT-LEVEL STRATIFICATION
-    # ============================================================
-
-    patient_ids = list(
-        feature_df['patient_id'].unique()
-    )
-
-    gleasons = []
-    cases = []
-    total_tiles = []
-    clinical_scores = []
-
-    for patient_id in patient_ids:
-
-        patient_tiles_df = feature_df[
-            feature_df['patient_id'] == patient_id
-        ]
-
-        gleasons.append(
-            patient_tiles_df['gleason'].unique()[0]
-        )
-
-        cases.append(
-            patient_tiles_df['case'].unique()[0]
-        )
-
-        clinical_scores.append(
-            patient_tiles_df['clinical_score'].unique()[0]
-        )
-
-        total_tiles.append(
-            len(patient_tiles_df)
-        )
-
-    patient_df = pd.DataFrame({
-        'patient_id': patient_ids,
-        'gleason': gleasons,
-        'case': cases,
-        'clinical_score': clinical_scores,
-        'total_tiles': total_tiles
-    })
-
-    stratification_df = (
-        patient_df
-        .sort_values(
-            by=[
-                'clinical_score',
-                'total_tiles'
-            ],
-            ascending=[
-                True,
-                False
-            ]
-        )
-        .copy()
-        .reset_index()
-    )
+    df_tiles = load_recurrence_tiles()
 
 
     # ============================================================
     # CREATE FOLD ASSIGNMENTS
     # ============================================================
 
-    folds_csv_file = os.path.join(
-        FOLDS_DIR,
-        f'folds_random_{shuffle:03d}.csv'
-    )
-
-    _, _, fold_assignments = patient_tile_stratifier(
-        stratification_df,
-        feature_df,
-        folds_csv_file
+    fold_assignments = assign_tile_folds(
+        df_tiles,
+        os.path.join(
+            FOLDS_DIR,
+            f'folds_random_{shuffle:03d}.csv'
+        )
     )
 
 
@@ -1761,14 +1802,14 @@ def generate_recurrent_tile_probabilities(shuffle, fold_n, model_type):
     # TRAIN/TEST SPLIT
     # ============================================================
 
-    df_train = feature_df[
-        fold_assignments != fold_n
+    df_train_tiles = df_tiles[
+        fold_assignments != outer_fold
     ].reset_index(
         drop=True
     )
 
-    df_test = feature_df[
-        fold_assignments == fold_n
+    df_test_tiles = df_tiles[
+        fold_assignments == outer_fold
     ].reset_index(
         drop=True
     )
@@ -1778,33 +1819,19 @@ def generate_recurrent_tile_probabilities(shuffle, fold_n, model_type):
     # PREPARE TRAINING AND TEST DATA
     # ============================================================
 
-    predictor_exclusion_columns = [
-        'patient_id',
-        'slide_id',
-        'area',
-        'decision',
-        'case',
-        'scene',
-        'tile',
-        'quadrant',
-        'clinical_score',
-        'tissue_proportion',
-        'tumour_proportion'
-    ]
-
-    X_train = df_train.drop(
-        predictor_exclusion_columns,
+    X_train = df_train_tiles.drop(
+        RECURRENCE_EXCLUDE_COLUMNS,
         axis=1
     ).copy()
 
-    y_train = df_train['case']
+    y_train = df_train_tiles['case']
 
-    X_test = df_test.drop(
-        predictor_exclusion_columns,
+    X_test = df_test_tiles.drop(
+        RECURRENCE_EXCLUDE_COLUMNS,
         axis=1
     ).copy()
 
-    y_test = df_test['case']
+    y_test = df_test_tiles['case']
 
     # Ensure the prediction data have precisely the same feature
     # columns, in the same order, as the training data.
@@ -1821,7 +1848,7 @@ def generate_recurrent_tile_probabilities(shuffle, fold_n, model_type):
         X_train,
         X_test,
         rfe_model,
-        max_rank
+        MAX_RANK
     )
 
     print('number of columns: ')
@@ -1832,8 +1859,8 @@ def generate_recurrent_tile_probabilities(shuffle, fold_n, model_type):
     # FIT MODEL AND PREDICT
     # ============================================================
 
-    test_probabilities = fit_and_predict(
-        model,
+    test_pred_proba = fit_and_predict(
+        tile_model,
         X_train_rfe,
         y_train,
         X_test_rfe
@@ -1857,20 +1884,20 @@ def generate_recurrent_tile_probabilities(shuffle, fold_n, model_type):
         'tumour_proportion'
     ]
 
-    recurrence_probabilities_df = df_test[
+    recurrence_probabilities_df = df_test_tiles[
         metadata_columns_output
     ].copy()
 
     recurrence_probabilities_df.loc[
         :,
         'prob_recurrence'
-    ] = test_probabilities
+    ] = test_pred_proba
 
     output_filename = (
         'shuffle_'
         + str(shuffle).zfill(3)
         + '_outer_fold_'
-        + str(fold_n).zfill(5)
+        + str(outer_fold).zfill(5)
         + '_tile_level_recur_probabilities_'
         + model_type
         + '.csv'
@@ -1898,7 +1925,7 @@ def generate_recurrent_tile_probabilities(shuffle, fold_n, model_type):
 
     test_roc_auc = roc_auc_score(
         y_test,
-        test_probabilities
+        test_pred_proba
     )
 
     print('roc_auc:')
@@ -1915,13 +1942,13 @@ def generate_recurrent_tile_probabilities(shuffle, fold_n, model_type):
         outer_fold_output_dir,
         (
             f'shuffle_{shuffle:03d}_'
-            f'outer_fold_{str(fold_n).zfill(5)}'
+            f'outer_fold_{str(outer_fold).zfill(5)}'
             f'_shap_output.pkl'
         )
     )
 
     calculate_and_save_shap(
-        model,
+        tile_model,
         X_test_rfe,
         shap_save_path
     )
